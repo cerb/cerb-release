@@ -670,6 +670,46 @@ class Model_DevblocksOutboundEmail {
 		return $this->_getBodyHtml('sent', $embedded_files);
 	}
 	
+	/**
+	 * Only files that belong to this message may be embedded: its attachments, files the sending
+	 * worker uploaded, or files from signatures and HTML templates. When a worker is sending, they
+	 * must also be able to download the file.
+	 */
+	private function _getEmbeddableFileIds(array $file_ids) : array {
+		$db = DevblocksPlatform::services()->database();
+		
+		if(!($file_ids = array_values(array_unique(array_filter(DevblocksPlatform::sanitizeArray($file_ids, 'int'))))))
+			return [];
+		
+		// Automations and transactional mail without a worker are trusted with their own content
+		if(!($worker = $this->getWorker()))
+			return $file_ids;
+		
+		$allowed_ids = array_intersect(
+			$file_ids,
+			DevblocksPlatform::sanitizeArray($this->getProperty('forward_files', []) ?: [], 'int')
+		);
+		
+		$linked_rows = $db->GetArrayMaster(sprintf(
+			"SELECT DISTINCT attachment_id FROM attachment_link WHERE attachment_id IN (%s) AND ((context = %s AND context_id = %d) OR context IN (%s))",
+			implode(',', $file_ids),
+			$db->qstr(CerberusContexts::CONTEXT_WORKER),
+			$worker->id,
+			implode(',', $db->qstrArray([
+				CerberusContexts::CONTEXT_EMAIL_SIGNATURE,
+				CerberusContexts::CONTEXT_MAIL_HTML_TEMPLATE,
+			]))
+		));
+		
+		if(is_array($linked_rows))
+			$allowed_ids = array_merge($allowed_ids, DevblocksPlatform::sanitizeArray(array_column($linked_rows, 'attachment_id'), 'int'));
+		
+		if(!($allowed_ids = array_values(array_unique($allowed_ids))))
+			return [];
+		
+		return Context_Attachment::filterDownloadableByActor($allowed_ids, $worker);
+	}
+	
 	private function _getBodyHtml(string $part, &$embedded_files=[]) : string {
 		$group = $this->getGroup();
 		$bucket_id = $this->getProperty('bucket_id', 0);
@@ -738,16 +778,29 @@ class Model_DevblocksOutboundEmail {
 			$url_writer = DevblocksPlatform::services()->url();
 			$base_url = $url_writer->write('c=files', true) . '/';
 			
+			$pattern = sprintf('|src="%s([^"]*)"|', preg_quote($base_url, '|'));
+			
+			$candidate_ids = [];
+			
+			if(preg_match_all($pattern, $html_body, $all_matches)) {
+				foreach($all_matches[1] as $match) {
+					list($file_id, $file_name) = array_pad(explode('/', $match, 2), 2, null);
+					if($file_id && $file_name)
+						$candidate_ids[] = intval($file_id);
+				}
+			}
+			
+			$embeddable_ids = $candidate_ids ? $this->_getEmbeddableFileIds($candidate_ids) : [];
+			
 			$html_body = preg_replace_callback(
-				sprintf('|(\"%s(.*?)\")|', preg_quote($base_url)),
-				function ($matches) use ($base_url, &$embedded_files) {
-					if (3 == count($matches)) {
-						list($file_id, $file_name) = array_pad(explode('/', $matches[2], 2), 2, null);
-						if ($file_id && $file_name) {
-							$cid = 'cid:' . sha1(random_bytes(32)) . '@cerb';
-							$embedded_files[$cid] = intval($file_id);
-							return sprintf('"%s"', $cid);
-						}
+				$pattern,
+				function ($matches) use ($embeddable_ids, &$embedded_files) {
+					list($file_id, $file_name) = array_pad(explode('/', $matches[1], 2), 2, null);
+					
+					if ($file_id && $file_name && in_array(intval($file_id), $embeddable_ids)) {
+						$cid = 'cid:' . sha1(random_bytes(32)) . '@cerb';
+						$embedded_files[$cid] = intval($file_id);
+						return sprintf('src="%s"', $cid);
 					}
 					
 					return $matches[0];
@@ -1201,7 +1254,7 @@ class _DevblocksEmailManager {
 	 * @return bool
 	 * @throws Exception
 	 */
-	private function _testMailboxImap($server, $port, $service, $username, $password, $timeout_secs=30, $connected_account_id=0) {
+	private function _testMailboxImap($server, $port, $service, $username, $password, $timeout_secs=30, $connected_account_id=0, $ssl_ignore_validation=false) {
 		$imap_timeout = !empty($timeout_secs) ? $timeout_secs : 30;
 		
 		//$fp_log = fopen('php://memory', 'w');
@@ -1223,6 +1276,8 @@ class _DevblocksEmailManager {
 			} else if($service == 'imap-starttls') {
 				$options['secure'] = 'tls';
 			}
+			
+			$options['context'] = $this->getMailboxSslContext($ssl_ignore_validation);
 			
 			// Are we using a connected account for XOAUTH2?
 			if($connected_account_id) {
@@ -1265,7 +1320,7 @@ class _DevblocksEmailManager {
 		return TRUE;
 	}
 	
-	private function _testMailboxPop3($server, $port, $service, $username, $password, $timeout_secs=30, $connected_account_id=0) {
+	private function _testMailboxPop3($server, $port, $service, $username, $password, $timeout_secs=30, $connected_account_id=0, $ssl_ignore_validation=false) {
 		$imap_timeout = !empty($timeout_secs) ? $timeout_secs : 30;
 		
 		//$fp_log = fopen('php://memory', 'w');
@@ -1286,6 +1341,8 @@ class _DevblocksEmailManager {
 			} else if($service == 'pop3-starttls') {
 				$options['secure'] = 'tls';
 			}
+			
+			$options['context'] = $this->getMailboxSslContext($ssl_ignore_validation);
 			
 			// Are we using a connected account for XOAUTH2?
 			if($connected_account_id) {
@@ -1330,18 +1387,32 @@ class _DevblocksEmailManager {
 		return TRUE;
 	}
 	
-	function testMailbox($server, $port, $service, $username, $password, $timeout_secs=30, $connected_account_id=0) {
+	/**
+	 * The stream context for an IMAP/POP3 mailbox connection. The server's TLS certificate is verified
+	 * unless the mailbox opts out (e.g. a self-signed development server).
+	 */
+	function getMailboxSslContext($ssl_ignore_validation=false) : array {
+		return [
+			'ssl' => [
+				'verify_peer' => !$ssl_ignore_validation,
+				'verify_peer_name' => !$ssl_ignore_validation,
+				'allow_self_signed' => (bool)$ssl_ignore_validation,
+			],
+		];
+	}
+	
+	function testMailbox($server, $port, $service, $username, $password, $timeout_secs=30, $connected_account_id=0, $ssl_ignore_validation=false) {
 		switch($service) {
 			default:
 			case 'pop3':
 			case 'pop3-ssl':
 			case 'pop3-starttls':
-				return $this->_testMailboxPop3($server, $port, $service, $username, $password, $timeout_secs, $connected_account_id);
+				return $this->_testMailboxPop3($server, $port, $service, $username, $password, $timeout_secs, $connected_account_id, $ssl_ignore_validation);
 				
 			case 'imap':
 			case 'imap-ssl':
 			case 'imap-starttls':
-				return $this->_testMailboxImap($server, $port, $service, $username, $password, $timeout_secs, $connected_account_id);
+				return $this->_testMailboxImap($server, $port, $service, $username, $password, $timeout_secs, $connected_account_id, $ssl_ignore_validation);
 		}
 	}
 	

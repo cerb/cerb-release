@@ -1199,6 +1199,7 @@ class CerbPatch_Core_v12_0_0 {
 		
 		$automation_files = [
 			'ai.cerb.editor.mapBuilder.json',
+			'ai.cerb.routingRuleBuilder.inputChooser.json',
 			'ai.cerb.toolbarBuilder.interaction.json',
 			'ai.cerb.toolbarBuilder.menu.json',
 			'cerb.reply.isBannedDefunct.json',
@@ -4316,6 +4317,17 @@ class CerbPatch_Core_v12_0_0 {
 			
 			unset($automation_data);
 		}
+	}
+	
+	private function patchMailboxSslIgnoreValidation() : void {
+		// ===========================================================================
+		// Add `mailbox.ssl_ignore_validation`. Mailboxes now verify the mail server's TLS certificate by
+		// default; this opts a mailbox out (e.g. a self-signed development server).
+		
+		list($columns,) = $this->_db->metaTable('mailbox');
+		
+		if(!array_key_exists('ssl_ignore_validation', $columns))
+			$this->_db->ExecuteMaster("ALTER TABLE mailbox ADD COLUMN ssl_ignore_validation TINYINT UNSIGNED NOT NULL DEFAULT 0");
 	}
 }
 

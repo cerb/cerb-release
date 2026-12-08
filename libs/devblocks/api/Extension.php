@@ -231,6 +231,12 @@ abstract class Extension_DevblocksContext extends DevblocksExtension implements 
 		
 		if(!is_array($context_ids))
 			$context_ids = [$context_ids];
+		
+		// Record IDs are always integers; listeners use them in queries
+		$context_ids = DevblocksPlatform::sanitizeArray($context_ids, 'int', ['nonzero']);
+		
+		if(!$context_ids)
+			return;
 
 		if(!isset(self::$_changed_contexts[$context]))
 			self::$_changed_contexts[$context] = [];
@@ -1985,8 +1991,10 @@ abstract class Extension_DevblocksContext extends DevblocksExtension implements 
 		}
 		
 		// If (0 == $context_id), we need to null out all the fields and return w/o queries
-		if(empty($context_id))
+		if(empty($context_id) || !is_numeric($context_id))
 			return $token_values;
+		
+		$context_id = intval($context_id);
 			
 		// If we weren't passed values
 		if(is_null($field_values)) {

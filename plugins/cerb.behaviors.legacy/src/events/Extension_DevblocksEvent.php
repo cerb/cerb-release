@@ -204,6 +204,25 @@ abstract class Extension_DevblocksEvent extends DevblocksExtension {
 	}
 	
 	/**
+	 * Whether a behavior may run browser scripts in the active worker's session: only bots with
+	 * administrator authority, or a worker's own bot in that worker's session.
+	 *
+	 * @internal
+	 */
+	protected function _canRunScriptForActiveWorker(Model_TriggerEvent $trigger) : bool {
+		if(!($bot = $trigger->getBot()))
+			return false;
+		
+		if(CerberusContexts::isActorAnAdmin($bot))
+			return true;
+		
+		return CerberusContexts::CONTEXT_WORKER == $bot->owner_context
+			&& ($active_worker = CerberusApplication::getActiveWorker())
+			&& $active_worker->id == $bot->owner_context_id
+			;
+	}
+	
+	/**
 	 * @internal
 	 */
 	function getValues() {
@@ -1704,7 +1723,8 @@ abstract class Extension_DevblocksEvent extends DevblocksExtension {
 					if($dry_run)
 						$out = $this->simulateAction($token, $trigger, $params, $dict);
 					else
-						DevblocksEventHelper::runActionGetWorklistMetric($params, $dict);
+						// (ACL) Only count what the bot can read
+						CerberusContexts::runWithGroupAclActor($trigger->getBot(), fn() => DevblocksEventHelper::runActionGetWorklistMetric($params, $dict));
 					break;
 				
 				case '_set_custom_var':
@@ -1751,6 +1771,10 @@ abstract class Extension_DevblocksEvent extends DevblocksExtension {
 						
 						$cache->save($snippet, $cache_key, [], 0, true);
 					}
+					
+					// (ACL) Only snippets the bot can read
+					if(!Context_Snippet::isReadableByActor($snippet, $trigger->getBot()))
+						return;
 					
 					if(empty($var))
 						return;
@@ -1914,6 +1938,10 @@ abstract class Extension_DevblocksEvent extends DevblocksExtension {
 						// Plugins
 						if(null != ($ext = DevblocksPlatform::getExtension($token, true))
 							&& $ext instanceof Extension_DevblocksEventAction) { /* @var $ext Extension_DevblocksEventAction */
+							// (ACL) Only actions the bot is allowed to use
+							if(!($bot = $trigger->getBot()) || !$bot->canUseAction($token))
+								return false;
+							
 							if($dry_run) {
 								if(method_exists($ext, 'simulate'))
 									$out = $ext->simulate($token, $trigger, $params, $dict);
