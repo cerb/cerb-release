@@ -218,14 +218,18 @@ class PageSection_ProfilesSnippet extends Extension_PageSection {
 		$labels = $values = [];
 		
 		if($context_id) {
+			// Make sure the worker is allowed to view this context+ID
+			if(!CerberusContexts::isReadableByActor($snippet->context, $context_id, $active_worker))
+				DevblocksPlatform::dieWithHttpError(null, 403);
+
 			CerberusContexts::getContext($snippet->context, $context_id, $labels, $values);
 		}
-		
+
 		$prompts = $snippet->getPrompts();
-		
+
 		foreach($prompts as $prompt) {
 			@$prompt_value = $prompt_values[$prompt['name']];
-		
+
 			switch($prompt['type']) {
 				case 'checkbox':
 					$values[$prompt['name']] = $prompt_value ? true : false;
@@ -237,6 +241,9 @@ class PageSection_ProfilesSnippet extends Extension_PageSection {
 					break;
 			}
 		}
+		
+		// (ACL) Only records the worker can read
+		$values = CerberusContexts::filterDictionaryRecordsByActorReadable($values, $active_worker);
 
 		@$text = $tpl_builder->build($text, $values);
 		$tpl->assign('text', $text);
@@ -245,6 +252,9 @@ class PageSection_ProfilesSnippet extends Extension_PageSection {
 	}
 	
 	private function _profileAction_test() {
+		if('POST' != DevblocksPlatform::getHttpMethod())
+			DevblocksPlatform::dieWithHttpError(null, 405);
+		
 		$tpl_builder = DevblocksPlatform::services()->templateBuilder();
 		$active_worker = CerberusApplication::getActiveWorker();
 		
@@ -297,6 +307,9 @@ class PageSection_ProfilesSnippet extends Extension_PageSection {
 			$token_values[$v] =  (!empty($placeholder_default) ? $placeholder_default : ('{{' . $v . '}}'));
 			$token_labels[$v] =  $token_values[$v];
 		}
+		
+		// (ACL) Only records the worker can read
+		$token_values = CerberusContexts::filterDictionaryRecordsByActorReadable($token_values, $active_worker);
 		
 		// Tester
 		
@@ -567,7 +580,10 @@ class PageSection_ProfilesSnippet extends Extension_PageSection {
 		
 		$tpl->assign('namePrefix', $name_prefix);
 		
-		if(null != ($snippet = DAO_Snippet::get($id)))
+		if(
+			null != ($snippet = DAO_Snippet::get($id))
+			&& Context_Snippet::isReadableByActor($snippet, CerberusApplication::getActiveWorker())
+		)
 			$tpl->assign('snippet', $snippet);
 		
 		$tpl->display('devblocks:cerberusweb.core::events/action_set_placeholder_using_snippet_params.tpl');

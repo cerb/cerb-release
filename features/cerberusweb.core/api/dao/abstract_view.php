@@ -546,17 +546,8 @@ abstract class C4_AbstractView {
 			return false;
 		}
 		
-		// Replace placeholders
-
-		$tpl_builder = DevblocksPlatform::services()->templateBuilder();
-		$dict = new DevblocksDictionaryDelegate($this->getPlaceholderValues());
-		$query = $tpl_builder->build($query, $dict);
-		
-		// Show syntax errors
-		if(false === $query) {
-			$error = 'Syntax error: ' . $tpl_builder->getLastError();
-			return false;
-		}
+		// Replace placeholders (never a template: search text is often untrusted input)
+		$query = self::substitutePlaceholders($query ?? '', $this->getPlaceholderValues() ?: []);
 		
 		// Get fields
 		
@@ -1019,35 +1010,48 @@ abstract class C4_AbstractView {
 		return $this->_placeholderValues;
 	}
 	
+	/**
+	 * Substitute `{{name}}` worklist placeholders (e.g. `{{current_worker_id}}`) with their values.
+	 * Search text and filter values can come from visitors, email, and bindings, so they are
+	 * never rendered as templates.
+	 */
+	static function substitutePlaceholders(string $text, array $placeholder_values) : string {
+		if(!str_contains($text, '{{'))
+			return $text;
+		
+		return preg_replace_callback('/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/', function($matches) use ($placeholder_values) {
+			$value = $placeholder_values[$matches[1]] ?? '';
+			
+			if(is_array($value))
+				return implode(',', array_filter($value, 'is_scalar'));
+			
+			return is_scalar($value) ? strval($value) : '';
+		}, $text);
+	}
+	
 	protected static function _translatePlaceholders(&$param, $key, $args) {
 		if(!is_a($param, 'DevblocksSearchCriteria'))
 			return;
-
-		$param_key = $param->field;
-		settype($param_key, 'string');
-
-		$tpl_builder = DevblocksPlatform::services()->templateBuilder();
-
+		
+		$placeholder_values = $args['placeholder_values'] ?? [];
+		
+		if(!is_array($placeholder_values))
+			$placeholder_values = [];
+		
 		if(is_string($param->value)) {
-			if(false !== ($value = $tpl_builder->build($param->value, $args['placeholder_values']))) {
-				$param->value = $value;
-			}
+			$param->value = self::substitutePlaceholders($param->value, $placeholder_values);
 			
 		} elseif(is_array($param->value)) {
 			foreach($param->value as $k => $v) {
 				if(is_string($v)) {
-					if(false !== ($value = $tpl_builder->build($v, $args['placeholder_values']))) {
-						$param->value[$k] = $value;
-					}
+					$param->value[$k] = self::substitutePlaceholders($v, $placeholder_values);
 					
 				} elseif(is_array($v)) {
 					foreach($v as $idx => $nested_v) {
 						if(!is_string($nested_v))
 							continue;
 						
-						if(false !== ($value = $tpl_builder->build($nested_v, $args['placeholder_values']))) {
-							$param->value[$k][$idx] = $value;
-						}
+						$param->value[$k][$idx] = self::substitutePlaceholders($nested_v, $placeholder_values);
 					}
 				}
 			}
@@ -3847,6 +3851,22 @@ abstract class C4_AbstractView {
 				|| empty($params['message'])
 				)
 				throw new Exception("Missing parameters for broadcast.");
+			
+			// (ACL) Workers can only broadcast from groups they're members of
+			if(!($sender = DAO_Worker::get($params['worker_id'])))
+				throw new Exception("Invalid sender for broadcast.");
+			
+			if(!$sender->is_superuser) {
+				$broadcast_group_id = intval($params['group_id'] ?? 0);
+				$broadcast_bucket_id = intval($params['bucket_id'] ?? 0);
+				
+				if(
+					!$broadcast_group_id
+					|| !$sender->isGroupMember($broadcast_group_id)
+					|| ($broadcast_bucket_id && (!($broadcast_bucket = DAO_Bucket::get($broadcast_bucket_id)) || $broadcast_bucket->group_id != $broadcast_group_id))
+				)
+					throw new Exception("You can only broadcast from groups you are a member of.");
+			}
 
 			$is_queued = (isset($params['is_queued']) && $params['is_queued']) ? true : false;
 			$status_id = intval(@$params['status_id']);

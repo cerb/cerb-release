@@ -208,10 +208,15 @@ class UmScApp extends Extension_CommunityPortal {
 		switch($module_uri) {
 			default:
 				$modules = $this->_getModules();
+				$visible_modules = $this->_getModules(true);
 				$controller = null;
 				
 				if(isset($modules[$module_uri])) {
 					$controller = $modules[$module_uri];
+					
+					// Configurable modules only handle requests when visible to this visitor
+					if($controller->hasOption('configurable') && !isset($visible_modules[$module_uri]))
+						$controller = null;
 				}
 				
 				array_unshift($stack, $module_uri);
@@ -272,6 +277,12 @@ class UmScApp extends Extension_CommunityPortal {
 		
 		switch($module_uri) {
 			case 'rss':
+				// A feed is only served when its module is visible to this visitor
+				$visible_modules = $this->_getModules(true);
+
+				if(!isset($visible_modules[strval($stack[0] ?? '')]))
+					DevblocksPlatform::dieWithHttpError(null, 404);
+
 				$controller = new UmScRssController(null);
 				$controller->handleRequest(new DevblocksHttpRequest($stack));
 				break;

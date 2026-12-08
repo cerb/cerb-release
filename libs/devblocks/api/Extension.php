@@ -228,6 +228,12 @@ abstract class Extension_DevblocksContext extends DevblocksExtension implements 
 		
 		if(!is_array($context_ids))
 			$context_ids = [$context_ids];
+		
+		// Record IDs are always integers; listeners use them in queries
+		$context_ids = DevblocksPlatform::sanitizeArray($context_ids, 'int', ['nonzero']);
+		
+		if(!$context_ids)
+			return;
 
 		if(!isset(self::$_changed_contexts[$context]))
 			self::$_changed_contexts[$context] = [];
@@ -1948,8 +1954,10 @@ abstract class Extension_DevblocksContext extends DevblocksExtension implements 
 		}
 		
 		// If (0 == $context_id), we need to null out all the fields and return w/o queries
-		if(empty($context_id))
+		if(empty($context_id) || !is_numeric($context_id))
 			return $token_values;
+		
+		$context_id = intval($context_id);
 			
 		// If we weren't passed values
 		if(is_null($field_values)) {
@@ -2450,6 +2458,25 @@ abstract class Extension_DevblocksEvent extends DevblocksExtension {
 
 		if(isset($values['_types']))
 			$this->_setTypes($values['_types']);
+	}
+
+	/**
+	 * Whether a behavior may run browser scripts in the active worker's session: only bots with
+	 * administrator authority, or a worker's own bot in that worker's session.
+	 *
+	 * @internal
+	 */
+	protected function _canRunScriptForActiveWorker(Model_TriggerEvent $trigger) : bool {
+		if(!($bot = $trigger->getBot()))
+			return false;
+		
+		if(CerberusContexts::isActorAnAdmin($bot))
+			return true;
+		
+		return CerberusContexts::CONTEXT_WORKER == $bot->owner_context
+			&& ($active_worker = CerberusApplication::getActiveWorker())
+			&& $active_worker->id == $bot->owner_context_id
+			;
 	}
 
 	/**
@@ -4012,6 +4039,10 @@ abstract class Extension_DevblocksEvent extends DevblocksExtension {
 
 						$cache->save($snippet, $cache_key, [], 0, true);
 					}
+					
+					// (ACL) Only snippets the bot can read
+					if(!Context_Snippet::isReadableByActor($snippet, $trigger->getBot()))
+						return;
 
 					if(empty($var))
 						return;
@@ -4175,6 +4206,10 @@ abstract class Extension_DevblocksEvent extends DevblocksExtension {
 						// Plugins
 						if(null != ($ext = DevblocksPlatform::getExtension($token, true))
 							&& $ext instanceof Extension_DevblocksEventAction) { /* @var $ext Extension_DevblocksEventAction */
+							// (ACL) Only actions the bot is allowed to use
+							if(!($bot = $trigger->getBot()) || !$bot->canUseAction($token))
+								return false;
+
 							if($dry_run) {
 								if(method_exists($ext, 'simulate'))
 									$out = $ext->simulate($token, $trigger, $params, $dict);

@@ -484,7 +484,10 @@ class PageSection_InternalRecords extends Extension_PageSection {
 		
 		$results = [];
 		
-		if(false == ($bundle = DAO_FileBundle::get($bundle_id))) {
+		if(
+			false == ($bundle = DAO_FileBundle::get($bundle_id))
+			|| !Context_FileBundle::isReadableByActor($bundle, CerberusApplication::getActiveWorker())
+		) {
 			echo json_encode($results);
 			return;
 		}
@@ -1292,6 +1295,10 @@ class PageSection_InternalRecords extends Extension_PageSection {
 			
 			if(!$dao_class::onBeforeUpdateByActor($active_worker, $dao_fields, $target_id, $error))
 				throw new Exception_DevblocksValidationError($error);
+			
+			if(method_exists($dao_class, 'onBeforeMergeByActor'))
+				if(!$dao_class::onBeforeMergeByActor($active_worker, $source_ids, $target_id, $error))
+					throw new Exception_DevblocksValidationError($error);
 			
 			if($DEBUG) {
 				var_dump($dao_fields);

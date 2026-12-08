@@ -1306,6 +1306,10 @@ class PageSection_ProfilesBehavior extends Extension_PageSection {
 		if(!Context_TriggerEvent::isWriteableByActor($trigger, $active_worker))
 			DevblocksPlatform::dieWithHttpError(null, 403);
 		
+		// The simulator loads any record into the event, so it's limited to administrators
+		if(!$active_worker->is_superuser)
+			DevblocksPlatform::dieWithHttpError(null, 403);
+		
 		$tpl->assign('trigger', $trigger);
 		
 		if(null == ($ext_event = Extension_DevblocksEvent::get($trigger->event_point, true))) /* @var $ext_event Extension_DevblocksEvent */
@@ -1394,6 +1398,10 @@ class PageSection_ProfilesBehavior extends Extension_PageSection {
 			DevblocksPlatform::dieWithHttpError(null, 404);
 		
 		if(!Context_TriggerEvent::isWriteableByActor($trigger, $active_worker))
+			DevblocksPlatform::dieWithHttpError(null, 403);
+		
+		// The simulator loads any record into the event, so it's limited to administrators
+		if(!$active_worker->is_superuser)
 			DevblocksPlatform::dieWithHttpError(null, 403);
 		
 		$tpl->assign('trigger_id', $trigger_id);
@@ -1641,7 +1649,10 @@ class PageSection_ProfilesBehavior extends Extension_PageSection {
 			if(false == ($trigger = DAO_TriggerEvent::get($trigger_id)))
 				DevblocksPlatform::dieWithHttpError(null, 404);
 			
-			if(Context_TriggerEvent::isDeletableByActor($trigger, $active_worker))
+			if(!$active_worker->hasPriv(sprintf("contexts.%s.delete", CerberusContexts::CONTEXT_BEHAVIOR)))
+				DevblocksPlatform::dieWithHttpError(null, 403);
+
+			if(!Context_TriggerEvent::isDeletableByActor($trigger, $active_worker))
 				DevblocksPlatform::dieWithHttpError(null, 403);
 			
 			CerberusContexts::logActivityRecordDelete(CerberusContexts::CONTEXT_BEHAVIOR, $trigger->id, $trigger->title);
@@ -1865,7 +1876,9 @@ class PageSection_ProfilesBehavior extends Extension_PageSection {
 			DevblocksPlatform::dieWithHttpError(null, 403);
 		
 		$event = $trigger->getEvent();
-		$event_model = $event->generateSampleEventModel($trigger);
+		
+		// A sample event loads a recent record from anywhere, so only administrators get one
+		$event_model = $active_worker->is_superuser ? $event->generateSampleEventModel($trigger) : null;
 		$event->setEvent($event_model, $trigger);
 		$values = $event->getValues();
 		
@@ -1873,7 +1886,10 @@ class PageSection_ProfilesBehavior extends Extension_PageSection {
 			foreach($placeholders as $placeholder_key => $placeholder_value) {
 				$values[$placeholder_key] = $placeholder_value;
 			}
-		
+
+		// Only simulate records the worker can read
+		$values = CerberusContexts::filterDictionaryRecordsByActorReadable($values, $active_worker);
+
 		$success = false;
 		$output = '';
 		
