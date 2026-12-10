@@ -768,7 +768,7 @@ class PageSection_SetupMailIncoming extends Extension_PageSection {
 		try {
 			$message_source = DevblocksPlatform::importGPC($_POST['message_source'] ?? null,'string','');
 	
-			$dict = CerberusParser::parseMessageSource($message_source, true, true);
+			$dict = CerberusParser::parseMessageSource($message_source);
 			$json = null;
 			
 			if(is_object($dict) && !empty($dict->id)) {
@@ -856,7 +856,7 @@ class PageSection_SetupMailIncoming extends Extension_PageSection {
 			return false;
 		
 		// If the extension isn't .msg, abort.
-		if(!($pathinfo = pathinfo($file)) || !isset($pathinfo['extension']) && $pathinfo['extension'] != 'msg')
+		if(!($pathinfo = pathinfo($file)) || !isset($pathinfo['extension']) || $pathinfo['extension'] != 'msg')
 			return false;
 		
 		// Template
@@ -886,7 +886,7 @@ class PageSection_SetupMailIncoming extends Extension_PageSection {
 				throw new Exception("File not found.");
 			
 			// If the extension isn't .msg, abort.
-			if(!($pathinfo = pathinfo($file)) || !isset($pathinfo['extension']) && $pathinfo['extension'] != 'msg')
+			if(!($pathinfo = pathinfo($file)) || !isset($pathinfo['extension']) || $pathinfo['extension'] != 'msg')
 				throw new Exception("File not valid.");
 			
 			// Display the raw message using the envelope encoding
@@ -935,14 +935,14 @@ class PageSection_SetupMailIncoming extends Extension_PageSection {
 				return false;
 			
 			// If the extension isn't .msg, abort.
-			if(!($pathinfo = pathinfo($file)) || !isset($pathinfo['extension']) && $pathinfo['extension'] != 'msg')
+			if(!($pathinfo = pathinfo($file)) || !isset($pathinfo['extension']) || $pathinfo['extension'] != 'msg')
 				return false;
 			
 			// Parse
 			
 			// [TODO] Don't send paths, just base filenames
 			
-			if(false === ($dict = CerberusParser::parseMessageSource("file://" . $full_path, true, false)))
+			if(false === ($dict = CerberusParser::parseMessageFile($full_path, true, false)))
 				throw new Exception("Failed to parse the message.");
 			
 			// If successful, delete the referenced file and update marquee
@@ -1014,7 +1014,7 @@ class PageSection_SetupMailIncoming extends Extension_PageSection {
 				throw new Exception("Invalid message file.");
 			
 			// If the extension isn't .msg, abort.
-			if(false == ($pathinfo = pathinfo($file)) || !isset($pathinfo['extension']) && $pathinfo['extension'] != 'msg')
+			if(false == ($pathinfo = pathinfo($file)) || !isset($pathinfo['extension']) || $pathinfo['extension'] != 'msg')
 				throw new Exception("Invalid message file.");
 			
 			@unlink($full_path);
