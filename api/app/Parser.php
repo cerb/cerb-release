@@ -770,50 +770,56 @@ class ParseFileBuffer extends ParserFile {
 };
 
 class CerberusParser {
-	static public function parseMessageSource($message_source, $delete_on_success=true, $delete_on_failure=true) {
-		$file = null;
+	/**
+	 * Parse a raw MIME message. The source is always treated as message text, never as a path.
+	 */
+	static public function parseMessageSource($message_source) {
+		$message_source = strval($message_source) . PHP_EOL;
 		
+		if(null == ($parser_msg = CerberusParser::parseMimeString($message_source))) {
+			throw new Exception("The message mime could not be parsed (it's probably malformed).");
+		}
+		
+		return self::_parseMessageAndReturnDict($parser_msg);
+	}
+	
+	/**
+	 * Parse a MIME message from a local file. Callers must only pass paths they've already
+	 * resolved and confined (e.g. the mail spool), since the file can be deleted afterward.
+	 */
+	static public function parseMessageFile(string $full_path, bool $delete_on_success=true, bool $delete_on_failure=true) {
 		try {
-			$matches = [];
-			
-			if(preg_match('/^file:\/\/(.*?)$/', $message_source, $matches)) {
-				$file = $matches[1];
-				
-				if(null == ($parser_msg = CerberusParser::parseMimeFile($file))) {
-					throw new Exception("The message mime could not be parsed (it's probably malformed).");
-				}
-				
-			} else {
-				$message_source .= PHP_EOL;
-				
-				if(null == ($parser_msg = CerberusParser::parseMimeString($message_source))) {
-					throw new Exception("The message mime could not be parsed (it's probably malformed).");
-				}
+			if(null == ($parser_msg = CerberusParser::parseMimeFile($full_path))) {
+				throw new Exception("The message mime could not be parsed (it's probably malformed).");
 			}
 			
-			if(false === ($ticket_id = CerberusParser::parseMessage($parser_msg))) {
-				throw new Exception("The message was rejected by the parser.");
-			}
+			$result = self::_parseMessageAndReturnDict($parser_msg);
 			
-			if($file && $delete_on_success)
-				@unlink($file);
+			if($delete_on_success)
+				@unlink($full_path);
 			
-			if(is_numeric($ticket_id)) {
-				$dict = DevblocksDictionaryDelegate::instance([
-					'_context' => CerberusContexts::CONTEXT_TICKET,
-					'id' => $ticket_id,
-				]);
-				return $dict;
-				
-			} else {
-				return $ticket_id;
-			}
+			return $result;
 			
 		} catch (Throwable $e) {
-			if($file && $delete_on_failure)
-				@unlink($file);
+			if($delete_on_failure)
+				@unlink($full_path);
 			throw $e;
 		}
+	}
+	
+	static private function _parseMessageAndReturnDict($parser_msg) {
+		if(false === ($ticket_id = CerberusParser::parseMessage($parser_msg))) {
+			throw new Exception("The message was rejected by the parser.");
+		}
+		
+		if(is_numeric($ticket_id)) {
+			return DevblocksDictionaryDelegate::instance([
+				'_context' => CerberusContexts::CONTEXT_TICKET,
+				'id' => $ticket_id,
+			]);
+		}
+		
+		return $ticket_id;
 	}
 	
 	static public function parseMimeFile($full_filename) {
@@ -1655,16 +1661,33 @@ class CerberusParser {
 							$entry = explode(';', trim($matches[1]));
 							
 							if(2 == count($entry)) {
-								// Set this sender to defunct
-								if(($bouncer = DAO_Address::lookupAddress(trim($entry[1]), true))) {
+								$bounced_email = trim($entry[1]);
+								$bouncer = null;
+								
+								if($model->getIsNew()) {
+									// A bounce that starts a new ticket lists the bounced address as a participant
+									//  so it can be found in their history
+									if(($bouncer = DAO_Address::lookupAddress($bounced_email, true)))
+										DAO_Ticket::createRequester($bouncer->email, $model->getTicketId());
+									
+								} else {
+									// The address in a delivery report comes from the email itself. On an existing
+									//  ticket, only a current participant is marked defunct, and none is ever added.
+									if(
+										($bouncer = DAO_Address::lookupAddress($bounced_email, false))
+										&& !array_key_exists($bouncer->id, DAO_Ticket::getRequestersByTicket($model->getTicketId()))
+									) {
+										$bouncer = null;
+									}
+								}
+								
+								// Set this recipient to defunct
+								if($bouncer) {
 									DAO_Address::update($bouncer->id, array(
 										DAO_Address::IS_DEFUNCT => 1,
 									));
 									
 									$logger->info(sprintf("[Parser] Setting %s to defunct", $bouncer->email));
-									
-									// ... and add them as a requester
-									DAO_Ticket::createRequester($bouncer->email, $model->getTicketId());
 								}
 							}
 							
