@@ -210,23 +210,52 @@ class Model_CommunitySession {
 			if (!($active_contact = DAO_Contact::get($active_contact_id)))
 				return null;
 			
+			// The password changed since this session signed in
+			if(!hash_equals(self::_getAuthFingerprint($active_contact), strval($this->getProperty('sc_login_auth', '')))) {
+				$this->logout();
+				return null;
+			}
+			
 			$this->_active_contact = $active_contact;
 		}
 		
 		return $this->_active_contact;
 	}
 	
+	/**
+	 * Identifies the password a session signed in with. A contact without a password (e.g. LDAP) has a
+	 * constant fingerprint.
+	 */
+	private static function _getAuthFingerprint(Model_Contact $contact) : string {
+		return hash('sha256', strval($contact->auth_password));
+	}
+	
+	/**
+	 * The model must have the contact's current `auth_password`, or the session ends on its next request.
+	 */
 	function login(Model_Contact $contact) {
 		if(empty($contact) || empty($contact->id)) {
 			$this->logout();
 			return;
 		}
 		
+		$auth_fingerprint = self::_getAuthFingerprint($contact);
+		
 		// A new sign-in gets a new session ID and CSRF token
-		if($this->getProperty('sc_login_contact_id') != $contact->id)
+		if(($previous_contact_id = $this->getProperty('sc_login_contact_id')) != $contact->id) {
+			// Nothing a previous contact left in the session carries over to this one
+			if($previous_contact_id)
+				$this->_clearContactProperties();
+			
 			ChPortalHelper::rotateSession($this);
+			
+		// So does a new password, since someone else may have a copy of this session's cookie
+		} elseif($this->getProperty('sc_login_auth') !== $auth_fingerprint) {
+			ChPortalHelper::rotateSession($this);
+		}
 		
 		$this->setProperty('sc_login_contact_id', (int)$contact->id);
+		$this->setProperty('sc_login_auth', $auth_fingerprint);
 		
 		DAO_Contact::update($contact->id, [
 			DAO_Contact::LAST_LOGIN_AT => time(),
@@ -234,11 +263,32 @@ class Model_CommunitySession {
 	}
 	
 	function logout() {
-		if($this->getProperty('sc_login_contact_id'))
+		if($this->getProperty('sc_login_contact_id')) {
+			$this->_clearContactProperties();
 			ChPortalHelper::rotateSession($this);
+		}
 		
 		$this->_active_contact = null;
 		$this->setProperty('sc_login_contact_id', null);
+	}
+	
+	/**
+	 * Drop everything a signed-in contact left in the session (stored worklists, unsent contact form
+	 * content, pending changes), keeping only what the login flow itself needs.
+	 */
+	private function _clearContactProperties() : void {
+		$this->_properties = array_intersect_key(
+			$this->_properties,
+			array_flip(['login.original_path', 'login_method'])
+		);
+		
+		$this->_active_contact = null;
+		
+		// Forget any worklists already loaded in this request
+		if(class_exists('UmScAbstractViewLoader', false))
+			UmScAbstractViewLoader::$views = null;
+		
+		DAO_CommunitySession::save($this);
 	}
 	
 	function setProperties($properties) {
