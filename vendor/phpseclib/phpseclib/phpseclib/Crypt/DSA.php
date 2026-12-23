@@ -222,9 +222,11 @@ abstract class DSA extends AsymmetricKey
             }
             $dsa = openssl_pkey_new($config + [
                 'private_key_type' => OPENSSL_KEYTYPE_DSA,
-                'p' => $params->p,
-                'q' => $params->q,
-                'g' => $params->g,
+                'dsa' => [
+                    'p' => $params->p->toBytes(),
+                    'q' => $params->q->toBytes(),
+                    'g' => $params->g->toBytes(),
+                ],
             ]);
             if ($dsa && openssl_pkey_export($dsa, $privatekeystr, null, $config)) {
                 // clear the buffer of error strings stemming from a minimalistic openssl.cnf
@@ -263,6 +265,31 @@ abstract class DSA extends AsymmetricKey
      */
     protected static function onLoad(array $components)
     {
+        // FIPS 186-4 4.1 and 4.5: 1 < g < p, 0 < x < q, and 1 < y < p. Values out of range
+        // make the arithmetic fail (p = 0 or q = 0 is a DivisionByZeroError).
+        $one = new BigInteger(1);
+        $p = $components['p'];
+        $q = $components['q'];
+        $g = $components['g'];
+        if ($p->compare($one) <= 0 || $q->compare($one) <= 0 || $g->compare($one) <= 0 || $g->compare($p) >= 0) {
+            throw new \UnexpectedValueException('DSA parameters are out of range');
+        }
+        if (isset($components['x']) && ($components['x']->compare(new BigInteger()) <= 0 || $components['x']->compare($q) >= 0)) {
+            throw new \UnexpectedValueException('The DSA private key is out of range');
+        }
+        if (isset($components['y']) && ($components['y']->compare($one) <= 0 || $components['y']->compare($p) >= 0)) {
+            throw new \UnexpectedValueException('The DSA public key is out of range');
+        }
+        // OpenSSL limits p to 10000 bits and requires that q be 160, 224 or 256 bits:
+        // https://github.com/openssl/openssl/blob/openssl-3.4.0/crypto/dsa/dsa_ossl.c#L371-L381
+        // without these limits, verifying a signature with a large enough key can take minutes
+        if ($p->getLength() > 10000) {
+            throw new \RuntimeException('Values of p larger than 10000 bits are not supported');
+        }
+        if ($q->getLength() > 256) {
+            throw new \RuntimeException('Values of q larger than 256 bits are not supported');
+        }
+
         if (!isset($components['x']) && !isset($components['y'])) {
             $new = new Parameters();
         } elseif (isset($components['x'])) {
@@ -272,9 +299,9 @@ abstract class DSA extends AsymmetricKey
             $new = new PublicKey();
         }
 
-        $new->p = $components['p'];
-        $new->q = $components['q'];
-        $new->g = $components['g'];
+        $new->p = $p;
+        $new->q = $q;
+        $new->g = $g;
 
         if (isset($components['y'])) {
             $new->y = $components['y'];

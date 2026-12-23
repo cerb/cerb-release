@@ -148,6 +148,14 @@ class SFTP extends SSH2
     private $packet_buffer = '';
 
     /**
+     * Number of requests whose replies haven't been read yet
+     *
+     * @var int
+     * @see self::precheck()
+     */
+    private $pending_replies = 0;
+
+    /**
      * Extensions supported by the server
      *
      * @var array
@@ -538,6 +546,18 @@ class SFTP extends SSH2
             return $this->init_sftp_connection();
         }
 
+        // the server still replies to requests that earlier calls stopped waiting for, eg. because they timed out, and
+        // since most requests use the same request id, those replies would be taken as replies to this call's requests
+        $this->requestBuffer = [];
+        while ($this->pending_replies > 0) {
+            if ($this->get_sftp_packet() === false) {
+                if ($this->is_timeout) {
+                    throw new TimeoutException('Timed out waiting for SFTP packet response');
+                }
+                return false;
+            }
+        }
+
         return true;
     }
 
@@ -549,10 +569,7 @@ class SFTP extends SSH2
      */
     private function partial_init_sftp_connection()
     {
-        $response = $this->open_channel(self::CHANNEL, true);
-        if ($response === true && $this->isTimeout()) {
-            return false;
-        }
+        $this->open_channel(self::CHANNEL, true);
 
         $packet = Strings::packSSH2(
             'CNsbs',
@@ -1855,7 +1872,9 @@ class SFTP extends SSH2
             }
 
             $temp = $path . '/' . $filename;
-            if ($props['type'] == NET_SFTP_TYPE_DIRECTORY) {
+            if ($props['type'] == NET_SFTP_TYPE_SYMLINK) {
+                continue;
+            } elseif ($props['type'] == NET_SFTP_TYPE_DIRECTORY) {
                 if (!$this->setstat_recursive($temp, $attr, $i)) {
                     return false;
                 }
@@ -2148,7 +2167,7 @@ class SFTP extends SSH2
      *
      * If $mode & (self::RESUME | self::RESUME_START) then self::RESUME_START will be assumed.
      *
-     * $start and $local_start give you more fine grained control over this process and take precident over self::RESUME
+     * $start and $local_start give you more fine grained control over this process and take precedence over self::RESUME
      * when they're non-negative. ie. $start could let you write at the end of a file (like self::RESUME) or in the middle
      * of one. $local_start could let you start your reading from the end of a file (like self::RESUME_START) or in the
      * middle of one.
@@ -2298,7 +2317,7 @@ class SFTP extends SSH2
             }
 
             $subtemp = $offset + $sent;
-            $packet = pack('Na*N3a*', strlen($handle), $handle, $subtemp / 4294967296, $subtemp, strlen($temp), $temp);
+            $packet = pack('Na*N3a*', strlen($handle), $handle, (int) ($subtemp / 4294967296), $subtemp, strlen($temp), $temp);
             try {
                 $this->send_sftp_packet(NET_SFTP_WRITE, $packet, $j);
             } catch (\Exception $e) {
@@ -2424,6 +2443,9 @@ class SFTP extends SSH2
      *
      * $offset and $length can be used to download files in chunks.
      *
+     * $local_file can be a file name, a resource or a callable. Strings are always treated as file names, even if they're
+     * the name of a function.
+     *
      * @param string $remote_file
      * @param string|bool|resource|callable $local_file
      * @param int $offset
@@ -2465,13 +2487,16 @@ class SFTP extends SSH2
                                                   . 'Got packet type: ' . $this->packet_type);
         }
 
+        // strings are always treated as file names. otherwise a file name like "system" would be called as a function
+        $is_callback = !is_string($local_file) && is_callable($local_file);
+
         if (is_resource($local_file)) {
             $fp = $local_file;
             $stat = fstat($fp);
             $res_offset = $stat['size'];
         } else {
             $res_offset = 0;
-            if ($local_file !== false && !is_callable($local_file)) {
+            if ($local_file !== false && !$is_callback) {
                 $fp = fopen($local_file, 'wb');
                 if (!$fp) {
                     return false;
@@ -2481,7 +2506,7 @@ class SFTP extends SSH2
             }
         }
 
-        $fclose_check = $local_file !== false && !is_callable($local_file) && !is_resource($local_file);
+        $fclose_check = $local_file !== false && !$is_callback && !is_resource($local_file);
 
         $start = $offset;
         $read = 0;
@@ -2530,7 +2555,7 @@ class SFTP extends SSH2
                         $offset += strlen($temp);
                         if ($local_file === false) {
                             $content .= $temp;
-                        } elseif (is_callable($local_file)) {
+                        } elseif ($is_callback) {
                             $local_file($temp);
                         } else {
                             fputs($fp, $temp);
@@ -2977,7 +3002,7 @@ class SFTP extends SSH2
     }
 
     /**
-     * Return a stat properity
+     * Return a stat property
      *
      * Uses cache if appropriate.
      *
@@ -2991,7 +3016,7 @@ class SFTP extends SSH2
     }
 
     /**
-     * Return an lstat properity
+     * Return an lstat property
      *
      * Uses cache if appropriate.
      *
@@ -3005,7 +3030,7 @@ class SFTP extends SSH2
     }
 
     /**
-     * Return a stat or lstat properity
+     * Return a stat or lstat property
      *
      * Uses cache if appropriate.
      *
@@ -3370,6 +3395,7 @@ class SFTP extends SSH2
         $start = microtime(true);
         $this->send_channel_packet(self::CHANNEL, $packet);
         $stop = microtime(true);
+        $this->pending_replies++;
 
         if (defined('NET_SFTP_LOGGING')) {
             $packet_type = '-> ' . self::$packet_types[$type] .
@@ -3386,6 +3412,8 @@ class SFTP extends SSH2
         $this->use_request_id = false;
         $this->pwd = false;
         $this->requestBuffer = [];
+        $this->packet_buffer = '';
+        $this->pending_replies = 0;
         $this->partial_init = false;
     }
 
@@ -3434,9 +3462,10 @@ class SFTP extends SSH2
             if ($temp === true) {
                 if ($this->channel_status[self::CHANNEL] === NET_SSH2_MSG_CHANNEL_CLOSE) {
                     $this->channel_close = true;
+                    $this->packet_buffer = '';
+                    $this->pending_replies = 0;
                 }
                 $this->packet_type = false;
-                $this->packet_buffer = '';
                 return false;
             }
             $this->packet_buffer .= $temp;
@@ -3444,10 +3473,12 @@ class SFTP extends SSH2
         if (strlen($this->packet_buffer) < 4) {
             throw new \RuntimeException('Packet is too small');
         }
-        $length = unpack('Nlength', Strings::shift($this->packet_buffer, 4))['length'];
+        // what's been read of a packet stays in the buffer until all of it has been, so if reading it times out, the
+        // next call finishes reading it instead of taking the rest of it as the start of another packet
+        $length = unpack('Nlength', substr($this->packet_buffer, 0, 4))['length'];
 
         $tempLength = $length;
-        $tempLength -= strlen($this->packet_buffer);
+        $tempLength -= strlen($this->packet_buffer) - 4;
 
         // 256 * 1024 is what SFTP_MAX_MSG_LENGTH is set to in OpenSSH's sftp-common.h
         if (!$this->allow_arbitrary_length_packets && !$this->use_request_id && $tempLength > 256 * 1024) {
@@ -3460,9 +3491,10 @@ class SFTP extends SSH2
             if ($temp === true) {
                 if ($this->channel_status[self::CHANNEL] === NET_SSH2_MSG_CHANNEL_CLOSE) {
                     $this->channel_close = true;
+                    $this->packet_buffer = '';
+                    $this->pending_replies = 0;
                 }
                 $this->packet_type = false;
-                $this->packet_buffer = '';
                 return false;
             }
             $this->packet_buffer .= $temp;
@@ -3470,6 +3502,9 @@ class SFTP extends SSH2
         }
 
         $stop = microtime(true);
+
+        Strings::shift($this->packet_buffer, 4);
+        $this->pending_replies--;
 
         $this->packet_type = ord(Strings::shift($this->packet_buffer));
 

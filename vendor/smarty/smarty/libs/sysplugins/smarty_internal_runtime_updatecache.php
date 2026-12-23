@@ -69,7 +69,9 @@ class Smarty_Internal_Runtime_UpdateCache
         Smarty_Internal_Template $_template,
         $no_output_filter
     ) {
-        $php_pattern = '/(<%|%>|<\?php|<\?|\?>|<script\s+language\s*=\s*[\"\']?\s*php\s*[\"\']?\s*>)/';
+        // Only fixed strings: since PHP 7, <script language="php"> no longer opens PHP code, and a
+        // pattern for it could match a quote and backtrack until PCRE gives up.
+        $php_pattern = '/(<%|%>|<\?php|<\?|\?>)/';
         $content = ob_get_clean();
         $hash_array = $cached->hashes;
         // Only fold in the top-level nocache hash when it is actually set. A template
@@ -102,48 +104,81 @@ class Smarty_Internal_Runtime_UpdateCache
                     $content
                 );
             // get non-cached items
-            preg_match_all(
+            $found = preg_match_all(
                 "!/\*%%SmartyNocache:{$nocache_hash}%%\*\/(.+?)/\*/%%SmartyNocache:{$nocache_hash}%%\*/!s",
                 $content,
                 $cache_parts
             );
+            if ($cache_split === false || $found === false) {
+                throw new SmartyException(
+                    "Unable to write cache for '{$_template->template_resource}': PCRE error " . preg_last_error()
+                );
+            }
+        }
+        // Output filters only run on pages without nocache parts. Run them on the raw output, as
+        // the uncached path does, so a filter cannot turn escaped output back into a PHP tag.
+        if (!$no_output_filter && empty($cache_parts[ 0 ])
+            && (isset($_template->smarty->autoload_filters[ 'output' ])
+                || isset($_template->smarty->registered_filters[ 'output' ]))
+        ) {
+            $cache_split = array($_template->smarty->ext->_filterHandler->runFilter('output', $content, $_template));
         }
         $content = '';
         // loop over items, stitch back together
         foreach ($cache_split as $curr_idx => $curr_split) {
-            if (preg_match($php_pattern, $curr_split)) {
-                // escape PHP tags in template content
-                $php_split = preg_split(
-                    $php_pattern,
-                    $curr_split
-                );
-                preg_match_all(
-                    $php_pattern,
-                    $curr_split,
-                    $php_parts
-                );
-                foreach ($php_split as $idx_php => $curr_php) {
-                    $content .= $curr_php;
-                    if (isset($php_parts[ 0 ][ $idx_php ])) {
-                        $content .= "<?php echo '{$php_parts[ 1 ][ $idx_php ]}'; ?>\n";
-                    }
-                }
-            } else {
-                $content .= $curr_split;
-            }
+            // escape PHP tags in template content so cacheable output can never be executed
+            $content .= $this->neutralizePhpTags($curr_split, $php_pattern, $_template);
             if (isset($cache_parts[ 0 ][ $curr_idx ])) {
-                $_template->cached->has_nocache_code = true;
-                $content .= $cache_parts[ 2 ][ $curr_idx ];
+                $nocache_body = $cache_parts[ 2 ][ $curr_idx ];
+                if (isset(Smarty::$trustedNocacheBodies[ hash('sha256', $nocache_body) ])) {
+                    // Genuine nocache code emitted by a trusted nocache emitter during this
+                    // render: it is PHP that must run on every cache hit, so it is copied into
+                    // the cache file verbatim.
+                    $_template->cached->has_nocache_code = true;
+                    $content .= $nocache_body;
+                } else {
+                    // A marker-delimited region whose body was not produced by a trusted
+                    // emitter. A template can forge one by rewriting the PHP body of a
+                    // genuine, current {nocache} marker it captured (e.g. with regex_replace),
+                    // so this body is attacker-controlled. Neutralize its PHP tags like any
+                    // other cacheable output instead of copying it verbatim (CWE-94).
+                    $content .= $this->neutralizePhpTags($nocache_body, $php_pattern, $_template);
+                }
             }
-        }
-        if (!$no_output_filter && !$_template->cached->has_nocache_code
-            && (isset($_template->smarty->autoload_filters[ 'output' ])
-                || isset($_template->smarty->registered_filters[ 'output' ]))
-        ) {
-            $content = $_template->smarty->ext->_filterHandler->runFilter('output', $content, $_template);
         }
         // write cache file content
         $this->writeCachedContent($_template, $content);
+    }
+
+    /**
+     * Neutralize PHP opening/closing tags in cacheable content so it cannot be executed when the
+     * cache file is later include()d: every tag is replaced by an inert echo of its literal text.
+     *
+     * @param string                   $text      content to neutralize
+     * @param string                   $php_pattern delimiter-capturing PHP-tag pattern
+     * @param Smarty_Internal_Template $_template
+     *
+     * @return string
+     * @throws \SmartyException
+     */
+    private function neutralizePhpTags($text, $php_pattern, Smarty_Internal_Template $_template)
+    {
+        // odd entries are the captured PHP tags
+        $php_split = preg_split($php_pattern, $text, -1, PREG_SPLIT_DELIM_CAPTURE);
+        if ($php_split === false) {
+            throw new SmartyException(
+                "Unable to write cache for '{$_template->template_resource}': PCRE error " . preg_last_error()
+            );
+        }
+        $out = '';
+        foreach ($php_split as $idx_php => $curr_php) {
+            if ($idx_php % 2 === 1) {
+                $out .= '<?php echo ' . var_export($curr_php, true) . "; ?>\n";
+            } else {
+                $out .= $curr_php;
+            }
+        }
+        return $out;
     }
 
     /**
