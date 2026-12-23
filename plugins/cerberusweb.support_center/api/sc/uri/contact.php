@@ -50,7 +50,9 @@ class UmScContactController extends Extension_UmScController {
 			
 			default:
 			case 'step1':
-				$umsession->setProperty('support.write.last_error', null);
+				// Keep the error if we're showing this in response to a submitted form
+				if('POST' != DevblocksPlatform::getHttpMethod())
+					$umsession->setProperty('support.write.last_error', null);
 				
 			case 'step2':
 				$sCc = $umsession->getProperty('support.write.last_cc','');
@@ -69,15 +71,7 @@ class UmScContactController extends Extension_UmScController {
 				$tpl->assign('last_followup_a', $aLastFollowupA);
 				$tpl->assign('last_error', $sError);
 				
-				$dispatch = DAO_CommunityToolProperty::getJson(ChPortalHelper::getCode(),self::PARAM_SITUATIONS, '[]');
-				
-				// Remove hidden contact situations
-				if(is_array($dispatch))
-				foreach($dispatch as $k => $params) {
-					if(isset($params['is_hidden']) && !empty($params['is_hidden']))
-						unset($dispatch[$k]);
-				}
-				
+				$dispatch = $this->_getVisibleSituations();
 				$tpl->assign('dispatch', $dispatch);
 				
 				switch($section) {
@@ -98,6 +92,7 @@ class UmScContactController extends Extension_UmScController {
 						foreach($dispatch as $k => $v) {
 							if(md5($k)==$sNature) {
 								$umsession->setProperty('support.write.last_nature_string', $k);
+								$tpl->assign('sNature', $sNature);
 								$tpl->assign('situation', $k);
 								$tpl->assign('situation_params', $v);
 								break;
@@ -257,9 +252,13 @@ class UmScContactController extends Extension_UmScController {
 		
 		$sNature = DevblocksPlatform::importGPC($_POST['nature'] ?? null, 'string','');
 
+		// Start over when changing situations, but keep the message if we asked the visitor to pick one again
+		if($umsession->getProperty('support.write.last_nature')) {
+			$umsession->setProperty('support.write.last_subject', null);
+			$umsession->setProperty('support.write.last_content', null);
+		}
+		
 		$umsession->setProperty('support.write.last_nature', $sNature);
-		$umsession->setProperty('support.write.last_subject', null);
-		$umsession->setProperty('support.write.last_content', null);
 		$umsession->setProperty('support.write.last_error', null);
 		$umsession->setProperty('support.write.last_followup_a', null);
 		
@@ -276,6 +275,15 @@ class UmScContactController extends Extension_UmScController {
 		}
 		
 		DevblocksPlatform::setHttpResponse(new DevblocksHttpResponse(array('portal',ChPortalHelper::getCode(),'contact','step2')));
+	}
+	
+	private function _getVisibleSituations() : array {
+		$dispatch = DAO_CommunityToolProperty::getJson(ChPortalHelper::getCode(), self::PARAM_SITUATIONS, '[]');
+		
+		if(!is_array($dispatch))
+			return [];
+		
+		return array_filter($dispatch, fn($params) => empty($params['is_hidden']));
 	}
 	
 	private function _portalAction_doContactSend() {
@@ -306,14 +314,39 @@ class UmScContactController extends Extension_UmScController {
 		if(!$allow_cc)
 			$sCc = '';
 		
-		$aFieldIds = DevblocksPlatform::importGPC($_POST['field_ids'] ?? null, 'array', []);
-		$aFollowUpQ = DevblocksPlatform::importGPC($_POST['followup_q'] ?? null, 'array', []);
+		// Use the situation this form was showing. The session may have a different one (another tab), or
+		// none (already submitted). Older custom templates don't post it.
+		$situations = $this->_getVisibleSituations();
+		$sNature = DevblocksPlatform::importGPC($_POST['nature'] ?? null, 'string','')
+			?: strval($umsession->getProperty('support.write.last_nature', ''));
+		
+		if(!$sNature && 1 == count($situations))
+			$sNature = md5(array_key_first($situations));
+		
+		$situation = $followups = null;
+
+		foreach($situations as $reason => $params) {
+			if(md5($reason) === $sNature) {
+				$situation = $reason;
+				$followups = $params['followups'] ?? null;
+				break;
+			}
+		}
 		
 		$fields = DAO_CustomField::getByContext(CerberusContexts::CONTEXT_TICKET);
+		$workers = DAO_Worker::getAllActive();
+		
+		// Only use the questions and custom fields configured for this situation, in the order the form shows them
+		$aFollowUpQ = $aFieldIds = [];
+		
+		if(is_array($followups))
+		foreach($followups as $question => $field_id) {
+			$aFollowUpQ[] = strval($question);
+			$aFieldIds[] = is_scalar($field_id) && array_key_exists($field_id, $fields) ? intval($field_id) : 0;
+		}
 		
 		// Load the answers to any situational questions
 		$aFollowUpA = array();
-		if(is_array($aFollowUpQ))
 		foreach($aFollowUpQ as $idx => $q) {
 			// Only form values we were passed
 			if(!isset($_POST['followup_a_'.$idx]))
@@ -337,7 +370,7 @@ class UmScContactController extends Extension_UmScController {
 						
 						// Translate 'worker' fields into worker name (not ID)
 						case Model_CustomField::TYPE_WORKER:
-							if(null != ($worker = DAO_Worker::get($answer))) {
+							if(null != ($worker = $workers[intval($answer)] ?? null)) {
 								$aFollowUpA[$idx] = $worker->getName();
 							}
 							break;
@@ -357,8 +390,14 @@ class UmScContactController extends Extension_UmScController {
 		$umsession->setProperty('support.write.last_subject',$sSubject);
 		$umsession->setProperty('support.write.last_content',$sContent);
 		$umsession->setProperty('support.write.last_followup_a',$aFollowUpA);
+		$umsession->setProperty('support.write.last_nature', is_null($situation) ? null : $sNature);
 		
-		$sNature = $umsession->getProperty('support.write.last_nature', '');
+		// If this portal has situations, the form must be for one of them
+		if($situations && is_null($situation)) {
+			$umsession->setProperty('support.write.last_error','Please choose a reason for contacting us.');
+			DevblocksPlatform::setHttpResponse(new DevblocksHttpResponse(array('portal',ChPortalHelper::getCode(),'contact','step1')));
+			return;
+		}
 		
 		$captcha_enabled = DAO_CommunityToolProperty::get(ChPortalHelper::getCode(), self::PARAM_CAPTCHA_ENABLED, 1);
 		$captcha_session = $umsession->getProperty(UmScApp::SESSION_CAPTCHA, '');
@@ -401,14 +440,9 @@ class UmScContactController extends Extension_UmScController {
 		$to = $replyto_default->email;
 		$subject = 'Contact me: Other';
 		
-		$dispatch = DAO_CommunityToolProperty::getJson(ChPortalHelper::getCode(),self::PARAM_SITUATIONS, '[]');
-		
-		foreach($dispatch as $k => $v) {
-			if(md5($k)==$sNature) {
-				$to = $v['to'];
-				$subject = 'Contact me: ' . strip_tags($k);
-				break;
-			}
+		if(!is_null($situation)) {
+			$to = $situations[$situation]['to'];
+			$subject = 'Contact me: ' . strip_tags($situation);
 		}
 		
 		if(!empty($sSubject))
@@ -542,6 +576,9 @@ class UmScContactController extends Extension_UmScController {
 						
 					case Model_CustomField::TYPE_WORKER:
 						@$value = DevblocksPlatform::importGPC($_POST['followup_a_'.$iIdx],'integer',0);
+						
+						if(!array_key_exists($value, $workers))
+							$value = null;
 						break;
 						
 					case Model_CustomField::TYPE_FILE:
@@ -567,6 +604,8 @@ class UmScContactController extends Extension_UmScController {
 							'field_id' => $iFieldId,
 							'context' => CerberusContexts::CONTEXT_TICKET,
 							'value' => $value,
+							// Don't change an existing ticket when the subject has its mask
+							'only_if_new' => true,
 						);
 			}
 		}
@@ -605,6 +644,7 @@ class UmScContactController extends Extension_UmScController {
 		// Clear any errors
 		$umsession->setProperty('support.write.last_nature',null);
 		$umsession->setProperty('support.write.last_nature_string',null);
+		$umsession->setProperty('support.write.last_subject',null);
 		$umsession->setProperty('support.write.last_content',null);
 		$umsession->setProperty('support.write.last_error',null);
 		

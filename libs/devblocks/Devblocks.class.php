@@ -708,7 +708,7 @@ class DevblocksPlatform extends DevblocksEngine {
 	/*
 	 * @deprecated
 	 */
-	static function curlExec($ch, $follow=false, $return=true, $hops=0) {
+	static function curlExec($ch, $follow=false, $return=true, $hops=0, bool $public_only=false) {
 		// Proxy
 		if(defined('DEVBLOCKS_HTTP_PROXY') && DEVBLOCKS_HTTP_PROXY) {
 			curl_setopt($ch, CURLOPT_PROXY, DEVBLOCKS_HTTP_PROXY);
@@ -737,7 +737,28 @@ class DevblocksPlatform extends DevblocksEngine {
 			
 			return false;
 		}
-		
+
+		// Callers opting in to public-only destinations (e.g. URLs a worker provides) get the same
+		// per-hop check as the Guzzle path. An unresolvable host is refused, since it has no address to vet.
+		if($public_only) {
+			$is_public = !empty($vetted['ips']);
+
+			foreach($vetted['ips'] as $ip) {
+				if(!DevblocksHttpEgressFilter::isPublicIp($ip))
+					$is_public = false;
+			}
+
+			if(!$is_public) {
+				DevblocksPlatform::logError(
+					sprintf('Refused to request %s: only public hosts are allowed',
+						$effective_url
+					)
+				);
+
+				return false;
+			}
+		}
+
 		// Pin the addresses we vetted, as the Guzzle path does, so DNS can't be re-pointed at the
 		// metadata service between our lookup and curl's own. Set on every hop, so each redirect
 		// connects where its own check said. Skipped when proxied, since the proxy resolves.
@@ -780,7 +801,7 @@ class DevblocksPlatform extends DevblocksEngine {
 				// The recursion is what re-runs the check above against the new target, so a redirect
 				// into the metadata service is refused at the hop.
 				curl_setopt($ch, CURLOPT_URL, $status['redirect_url']);
-				return self::curlExec($ch, $follow, $return, $hops + 1);
+				return self::curlExec($ch, $follow, $return, $hops + 1, $public_only);
 			}
 			
 			return $out;
@@ -1687,8 +1708,11 @@ class DevblocksPlatform extends DevblocksEngine {
 	
 	static private $_purifier_configs = null;
 	
-	static function purifyHTMLOptions($inline_css=false, $untrusted=true, $unstyled=false) {
-		$config = self::$_purifier_configs[$inline_css][$untrusted][$unstyled] ?? null;
+	static function purifyHTMLOptions($inline_css=false, $untrusted=true, $unstyled=false, array $filters=[]) {
+		// Filters are added to the shared config, so each combination of filters needs its own
+		$filters_key = implode(',', array_map(fn($filter) => get_class($filter), $filters));
+		
+		$config = self::$_purifier_configs[$inline_css][$untrusted][$unstyled][$filters_key] ?? null;
 		
 		if(!$config) {
 			$config = HTMLPurifier_Config::createDefault();
@@ -1768,7 +1792,13 @@ class DevblocksPlatform extends DevblocksEngine {
 			);
 			$html_button->excludes = ['a','Formctrl','form','isindex','fieldset','iframe'];
 			
-			self::$_purifier_configs[$inline_css][$untrusted][$unstyled] = $config;
+			// If sanitizing links, add the `data-cerb-external-link` attrib using a pre-filter
+			foreach($filters as $filter) {
+				if($filter instanceof Cerb_HTMLPurifier_URIFilter_Email)
+					$config->getHTMLDefinition()->info['a']->attr_transform_pre[] = new Cerb_HTMLPurifier_AttrTransform_ExternalLink();
+			}
+			
+			self::$_purifier_configs[$inline_css][$untrusted][$unstyled][$filters_key] = $config;
 		}
 		
 		return $config;
@@ -1806,19 +1836,17 @@ class DevblocksPlatform extends DevblocksEngine {
 			}
 		}
 		
-		$config = self::purifyHTMLOptions($inline_css, $is_untrusted, $unstyled);
+		$config = self::purifyHTMLOptions($inline_css, $is_untrusted, $unstyled, $filters);
 		
-		$with_onclick = true;
+		// Only add the script when this call protects links. It includes the session's CSP nonce.
+		$with_onclick = false;
 		
 		if($filters) {
 			foreach ($filters as $filter) {
 				$config->getURIDefinition()->addFilter($filter, $config);
 				
-				// If sanitizing links, add the `data-cerb-external-link` attrib using a pre-filter
-				if($filter instanceof Cerb_HTMLPurifier_URIFilter_Email) {
-					$config->getHTMLDefinition()->info['a']->attr_transform_pre[] = new Cerb_HTMLPurifier_AttrTransform_ExternalLink();
+				if($filter instanceof Cerb_HTMLPurifier_URIFilter_Email)
 					$with_onclick = $filter->hasOnClick();
-				}
 			}
 		}
 		
@@ -1928,7 +1956,7 @@ class DevblocksPlatform extends DevblocksEngine {
 		return $xml;
 	}
 	
-	static function parseRss($url) {
+	static function parseRss($url, bool $public_only=false) {
 		// Handle 'feed://' scheme
 		if(preg_match('/^feed\:/', $url)) {
 			$url = preg_replace("/^feed\:\/\//","http://", $url);
@@ -1943,7 +1971,7 @@ class DevblocksPlatform extends DevblocksEngine {
 			$user_agent = 'Cerb ' . APP_VERSION . ' (Build ' . APP_BUILD . ')';
 			curl_setopt($ch, CURLOPT_USERAGENT, $user_agent);
 			
-			$data = DevblocksPlatform::curlExec($ch, true);
+			$data = DevblocksPlatform::curlExec($ch, true, public_only: $public_only);
 			unset($ch);
 			
 		} else {

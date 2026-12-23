@@ -53,7 +53,14 @@ class UmScApp extends Extension_CommunityPortal {
 	
 	const SESSION_CAPTCHA = 'write_captcha';
 	
-	private function _getModules($visible_only=false) {
+	/**
+	 * Whether a module (by URI) is visible to the current visitor of this portal.
+	 */
+	public static function isModuleVisible(string $module_uri) : bool {
+		return array_key_exists($module_uri, self::_getModules(true) ?: []);
+	}
+	
+	private static function _getModules($visible_only=false) {
 		static $_all_modules = null;
 		static $_visible_modules = null;
 		
@@ -252,8 +259,12 @@ class UmScApp extends Extension_CommunityPortal {
 		$login_extensions_enabled = UmScApp::getLoginExtensionsEnabled(ChPortalHelper::getCode());
 		$tpl->assign('login_extensions_enabled', $login_extensions_enabled);
 		
-		$security_csp_img_srcs = DevblocksPlatform::parseCrlfString(
-			DAO_CommunityToolProperty::get(ChPortalHelper::getCode(), self::PARAM_SECURITY_CSP_IMG_SRC, null)
+		// Re-checked here too, so a value saved before validation can't add CSP directives
+		$security_csp_img_srcs = array_filter(
+			DevblocksPlatform::parseCrlfString(
+				DAO_CommunityToolProperty::get(ChPortalHelper::getCode(), self::PARAM_SECURITY_CSP_IMG_SRC, null)
+			),
+			fn($url) => self::isValidCspSource($url)
 		);
 		
 		DevblocksPlatform::services()->http()->setHeader(
@@ -475,6 +486,17 @@ class UmScApp extends Extension_CommunityPortal {
 		$tpl->display("devblocks:cerberusweb.support_center::portal/sc/profile/tabs/configuration/website.tpl");
 	}
 	
+	/**
+	 * A CSP source must be a single URL. Separators, whitespace and quotes would let an entry end the
+	 * `img-src` directive and add others (e.g. `https://example.com/;script-src ...`).
+	 */
+	public static function isValidCspSource(string $url) : bool {
+		if(preg_match('#[;,\s\'"]#', $url))
+			return false;
+		
+		return (bool) DevblocksPlatform::services()->validation()->validators()->url()($url);
+	}
+	
 	private function _profileSaveConfigTabWebsite(Model_CommunityTool $portal) {
 		$aVisibleModules = DevblocksPlatform::importGPC($_POST['visible_modules'] ?? null, 'array', []);
 		$aIdxModules = DevblocksPlatform::importGPC($_POST['idx_modules'] ?? null, 'array', []);
@@ -500,13 +522,9 @@ class UmScApp extends Extension_CommunityPortal {
 		
 		// Validate as URLs
 		if($security_csp_img_src) {
-			$validation = DevblocksPlatform::services()->validation();
-			
 			$security_csp_img_src = array_filter(
 				DevblocksPlatform::parseCrlfString($security_csp_img_src),
-				function($url) use ($validation) {
-					return $validation->validators()->url()($url);
-				},
+				fn($url) => self::isValidCspSource($url),
 			);
 			
 			$security_csp_img_src = implode("\n", $security_csp_img_src);
@@ -616,23 +634,31 @@ class UmScLoginAuthenticator extends Extension_ScLoginAuthenticator {
 		$umsession->setProperty(UmScApp::SESSION_CAPTCHA, null);
 		
 		try {
-			// Validate
-			if(!($address_parsed = CerberusMail::parseRfcAddress($email)))
-				throw new Exception_DevblocksValidationError("The email address you provided is invalid.");
-			
-			// Check to see if the address is currently assigned to an account
-			if(null != ($address = DAO_Address::lookupAddress($address_parsed['email'], false)) && !empty($address->contact_id))
-				throw new Exception_DevblocksValidationError("The provided email address is already associated with an account.");
-				
-			if($address instanceof Model_Address && $address->is_banned)
-				throw new Exception_DevblocksValidationError("The provided email address is not available.");
-			
-			// Check CAPTCHA
+			// Check CAPTCHA first, so account lookups below can't be repeated without solving it
 			if(!$stored_captcha || !$given_captcha || 0 != strcasecmp($stored_captcha, $given_captcha))
 				throw new Exception_DevblocksValidationError("Your text did not match the image.");
 			
-			// The meta lookup is an exact match, so the address is normalized on both sides
-			$register_email = DevblocksPlatform::strLower($address_parsed['email']);
+			// Validate: exactly one address
+			$invalid_addresses = [];
+			$addresses_parsed = CerberusMail::parseRfcAddresses($email, false, $invalid_addresses);
+			
+			if(!is_array($addresses_parsed) || 1 != count($addresses_parsed) || $invalid_addresses)
+				throw new Exception_DevblocksValidationError("The email address you provided is invalid.");
+			
+			// Only the normalized address is checked, stored, and mailed
+			$register_email = DevblocksPlatform::strLower(reset($addresses_parsed)['email']);
+			
+			// It must still be the same single address when parsed again (e.g. by the mailer)
+			if([$register_email] !== array_column(CerberusMail::parseRfcAddresses($register_email) ?: [], 'email'))
+				throw new Exception_DevblocksValidationError("The email address you provided is invalid.");
+			
+			// Check to see if the address is currently assigned to an account
+			if(null != ($address = DAO_Address::lookupAddress($register_email, false)) && !empty($address->contact_id))
+				throw new Exception_DevblocksValidationError("The provided email address is already associated with an account.");
+				
+			// The address found must be exactly the one being registered
+			if($address instanceof Model_Address && ($address->is_banned || DevblocksPlatform::strLower($address->email) !== $register_email))
+				throw new Exception_DevblocksValidationError("The provided email address is not available.");
 			
 			// If there's already a confirmation code in the past (t) mins
 			$past_confirmation = DAO_ConfirmationCode::getByMeta('support_center.login.register.verify', [
@@ -663,10 +689,10 @@ class UmScLoginAuthenticator extends Extension_ScLoginAuthenticator {
 				"Your confirmation code: %s",
 				urlencode($fields[DAO_ConfirmationCode::CONFIRMATION_CODE])
 			);
-			CerberusMail::quickSend($address_parsed['email'],"Please confirm your email address", $msg, is_sensitive: true);
+			CerberusMail::quickSend($register_email,"Please confirm your email address", $msg, is_sensitive: true);
 			
 			// Update the preferred email address
-			$tpl->assign('email', $address_parsed['email']);
+			$tpl->assign('email', $register_email);
 			
 		} catch(Exception_DevblocksValidationError $e) {
 			$tpl->assign('error', $e->getMessage());
@@ -739,13 +765,22 @@ class UmScLoginAuthenticator extends Extension_ScLoginAuthenticator {
 			if(strlen($password) < 8)
 				throw new Exception_DevblocksValidationError("Your password must be at least 8 characters.");
 				
-			// Load the address
-			if(null == ($address = DAO_Address::lookupAddress($email, true)))
+			// Load the address the code was sent to
+			$register_email = DevblocksPlatform::strLower($code->meta['email'] ?? '');
+			
+			if(!$register_email || !($address = DAO_Address::lookupAddress($register_email, true)))
 				throw new Exception_DevblocksValidationError("You have provided an invalid email address.");
 			
-			// Verify address is unlinked
+			// The resolved address must be exactly the one the code was sent to
+			if(DevblocksPlatform::strLower($address->email) !== $register_email)
+				throw new Exception_DevblocksValidationError("You have provided an invalid email address.");
+			
+			// The address may have been claimed or banned since the code was sent
 			if(!empty($address->contact_id))
 				throw new Exception_DevblocksValidationError("The email address you provided is already associated with an account.");
+			
+			if($address->is_banned)
+				throw new Exception_DevblocksValidationError("The email address you provided is not available.");
 
 			// Create the contact
 			$fields = array(
@@ -811,19 +846,19 @@ class UmScLoginAuthenticator extends Extension_ScLoginAuthenticator {
 		$umsession->setProperty(UmScApp::SESSION_CAPTCHA, null);
 		
 		try {
+			// Check CAPTCHA first, so account lookups below can't be repeated without solving it
+			if(!$stored_captcha || !$given_captcha || 0 != strcasecmp($stored_captcha, $given_captcha))
+				throw new Exception_DevblocksValidationError("Your text did not match the image.");
+			
 			// Verify email is a contact
 			if(null == ($address = DAO_Address::lookupAddress($email, false)))
-				throw new Exception_DevblocksValidationError("Your text did not match the image.");
+				throw new Exception_DevblocksValidationError("The email address you provided is not registered.");
 			
 			if($address->is_banned)
 				throw new Exception_DevblocksValidationError("This account is locked.");
 			
 			if(!$address->contact_id || null == ($contact = DAO_Contact::get($address->contact_id)))
 				throw new Exception_DevblocksValidationError("The email address you provided is not registered.");
-			
- 			// Check CAPTCHA
-			if(!$stored_captcha || !$given_captcha || 0 != strcasecmp($stored_captcha, $given_captcha))
-				throw new Exception_DevblocksValidationError("Your text did not match the image.");
 			
 			// If there's already a confirmation code in the past (t) mins
 			$past_reset = DAO_ConfirmationCode::getByMeta('support_center.login.recover', [
@@ -936,7 +971,13 @@ class UmScLoginAuthenticator extends Extension_ScLoginAuthenticator {
 			DAO_ConfirmationCode::delete($code->id);
 			
 			// Set new password
-			DAO_Contact::update($contact->id, DAO_Contact::getPasswordFields($password_new));
+			$fields = DAO_Contact::getPasswordFields($password_new);
+			DAO_Contact::update($contact->id, $fields);
+			
+			// Sign in with the new password
+			$contact->auth_password = $fields[DAO_Contact::AUTH_PASSWORD];
+			$contact->auth_salt = $fields[DAO_Contact::AUTH_SALT];
+			$contact->auth_method = $fields[DAO_Contact::AUTH_METHOD];
 			
 			// Log in the session
 			$umsession->login($contact);

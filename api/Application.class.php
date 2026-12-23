@@ -39,8 +39,8 @@
  * - Jeff Standen and Dan Hildebrandt
  *	 Founders at Webgroup Media LLC; Developers of Cerb
  */
-const APP_BUILD = 2026120902;
-const APP_VERSION = '12.0.7';
+const APP_BUILD = 2026121502;
+const APP_VERSION = '12.0.8';
 
 define("APP_MAIL_PATH", APP_STORAGE_PATH . '/mail/');
 
@@ -138,11 +138,12 @@ class CerberusApplication extends DevblocksApplication {
 	 * @return Model_Worker
 	 */
 	static function getActiveWorker() {
-		if(DevblocksPlatform::isStateless())
-			return null;
-
+		// An explicit worker doesn't need a session (e.g. cron running a queue job as the worker who queued it)
 		if(isset(self::$_active_worker))
 			return self::$_active_worker;
+
+		if(DevblocksPlatform::isStateless())
+			return null;
 
 		$visit = self::getVisit();
 		return (null != $visit)
@@ -2114,6 +2115,104 @@ class CerberusContexts {
 			$field_key,
 			DevblocksSearchCriteria::OPER_IN,
 			$group_ids ?: [0]
+		);
+	}
+	
+	private static int $_owner_acl_bypass_depth = 0;
+	private static int $_owner_acl_uses = 0;
+	
+	/**
+	 * Run without the owner ACL on worklists. Only for callers that apply their own permissions: automations,
+	 * or upserts that must find an existing record before checking if the actor can modify it.
+	 */
+	public static function runWithoutOwnerAcl(callable $fn) {
+		self::$_owner_acl_bypass_depth++;
+		
+		try {
+			return $fn();
+		} finally {
+			self::$_owner_acl_bypass_depth--;
+		}
+	}
+	
+	/**
+	 * A counter that increases each time results depend on the viewer's owner ACL. Compare it before and after
+	 * running a query to know if its results can be shared between workers.
+	 */
+	public static function getOwnerAclUses() : int {
+		return self::$_owner_acl_uses;
+	}
+	
+	public static function markOwnerAclUsed() : void {
+		self::$_owner_acl_uses++;
+	}
+	
+	/**
+	 * A search criteria hiding admin-only records from everyone else. Returns null when no restriction applies.
+	 */
+	public static function getAdminAclParam() : ?DevblocksSearchCriteria {
+		if(self::$_owner_acl_bypass_depth || self::isGroupAclBypassed())
+			return null;
+		
+		// Even when the viewer is unrestricted, their results can't be shared with other workers
+		self::markOwnerAclUsed();
+		
+		// A scoped actor (e.g. a bot's owner), or the active worker
+		if(!($actor = self::getGroupAclActor() ?? CerberusApplication::getActiveWorker()))
+			return null;
+		
+		if(($actor = self::polymorphActorToDictionary($actor)) && self::isActorAnAdmin($actor))
+			return null;
+		
+		// Nothing is readable
+		return new DevblocksSearchCriteria(
+			DevblocksSearchField::VIRTUAL_OWNER_ACL,
+			DevblocksSearchCriteria::OPER_IN,
+			[]
+		);
+	}
+	
+	/**
+	 * A search criteria limiting owner-scoped records to those the active worker can read.
+	 * Mirrors isReadableByDelegateOwner(). Returns null when no restriction applies.
+	 */
+	public static function getOwnerAclParam(bool $allow_unassigned=false) : ?DevblocksSearchCriteria {
+		if(self::$_owner_acl_bypass_depth || self::isGroupAclBypassed())
+			return null;
+		
+		// Even when the viewer is unrestricted, their results can't be shared with other workers
+		self::markOwnerAclUsed();
+		
+		// A scoped actor (e.g. a bot's owner), or the active worker
+		if(!($actor = self::getGroupAclActor() ?? CerberusApplication::getActiveWorker()))
+			return null;
+		
+		// Everyone can read records owned by the app or a workflow
+		$owners = [
+			CerberusContexts::CONTEXT_APPLICATION => null,
+			CerberusContexts::CONTEXT_WORKFLOW => null,
+		];
+		
+		if($allow_unassigned)
+			$owners[''] = null;
+		
+		if(($actor = self::polymorphActorToDictionary($actor))) {
+			// Groups are null when unrestricted
+			if(null === ($group_ids = self::_getGroupIdsReadableByActor($actor)))
+				return null;
+			
+			$owners[CerberusContexts::CONTEXT_GROUP] = $group_ids;
+			
+			if($actor->_context == CerberusContexts::CONTEXT_WORKER) {
+				$owners[CerberusContexts::CONTEXT_WORKER] = [$actor->id];
+				$owners[CerberusContexts::CONTEXT_ROLE] = array_keys(DAO_WorkerRole::getReadableBy($actor->id));
+			}
+		}
+		
+		return new DevblocksSearchCriteria(
+			DevblocksSearchField::VIRTUAL_OWNER_ACL,
+			DevblocksSearchCriteria::OPER_IN,
+			$owners
 		);
 	}
 	
