@@ -39,8 +39,8 @@
  * - Jeff Standen and Dan Hildebrandt
  *	 Founders at Webgroup Media LLC; Developers of Cerb
  */
-const APP_BUILD = 2026122002;
-const APP_VERSION = '12.0.10';
+const APP_BUILD = 2026122102;
+const APP_VERSION = '12.0.11';
 
 define("APP_MAIL_PATH", APP_STORAGE_PATH . '/mail/');
 
@@ -3147,12 +3147,24 @@ class CerberusContexts {
 		}
 		
 		// Lazy load the record labels, if needed
-		if($record_ids && !$record_labels) {
+		if($record_ids && CerberusContexts::CONTEXT_COMMENT == $context_mft->id) {
+			// Comment labels are their content, which shouldn't outlive the comment in the shared log (even if given)
+			$models = DAO_Comment::getIds($record_ids);
+			$record_labels = [];
+
+			foreach($record_ids as $record_id) {
+				$record_labels[] = ($model = $models[$record_id] ?? null)
+					? sprintf('on %s #%d', DevblocksPlatform::strLower(Extension_DevblocksContext::get($model->context, false)->name ?? $model->context), $model->context_id)
+					: ''
+					;
+			}
+
+		} else if($record_ids && !$record_labels) {
 			$models = CerberusContexts::getModels($context_mft->id, $record_ids);
 			$dicts = DevblocksDictionaryDelegate::getDictionariesFromModels($models, $context_mft->id);
 			$record_labels = array_column($dicts, '_label', 'id');
 		}
-		
+
 		if(count($record_ids) === count($record_labels))
 		foreach(array_combine($record_ids, $record_labels) as $record_id => $record_label) {
 			$entry = [
@@ -3708,6 +3720,11 @@ class Cerb_DevblocksSessionHandler implements IDevblocksHandler_Session {
 
 		$active_worker = CerberusApplication::getActiveWorker();
 		$user_id = !is_null($active_worker) ? $active_worker->id : 0;
+		
+		// (ACL) An impersonating session belongs to the admin, so ending the admin's sessions ends it too
+		if(($visit = CerberusApplication::getVisit()) && $visit->isImposter() && ($imposter = $visit->getImposter()))
+			$user_id = $imposter->id;
+		
 		$user_ip = DevblocksPlatform::getClientIp();
 		$user_agent = (isset($_SERVER['HTTP_USER_AGENT'])) ? $_SERVER['HTTP_USER_AGENT'] : '';
 
@@ -4016,6 +4033,9 @@ class CerbLoginWorkerAuthState {
 	
 	function clearAuthState() {
 		$this->motd = [];
+		// Every login runs the login automations (and any MOTD) for the worker signing in
+		$this->is_automations_triggered = false;
+		$this->is_motd_confirmed = false;
 
 		return $this
 			->setWorker(null)
@@ -4122,6 +4142,10 @@ class CerbLoginWorkerAuthState {
 	public static function isSafeRedirectUri(?string $uri): bool {
 		if(!$uri)
 			return false;
+		
+		// Browsers treat backslashes as slashes, and ignore leading whitespace and control characters
+		if(preg_match('#^\s|[\\\\\x00-\x1f\x7f]#', $uri))
+			return false;
 
 		if(!is_array($url_parts = parse_url($uri)))
 			return false;
@@ -4131,8 +4155,13 @@ class CerbLoginWorkerAuthState {
 			array_key_exists('path', $url_parts)
 			&& !array_diff(array_keys($url_parts), ['path','query'])
 		) {
-			return true;
+			// Not protocol-relative
+			return !DevblocksPlatform::strStartsWith($uri, '//');
 		}
+		
+		// No credentials in the authority
+		if(array_key_exists('user', $url_parts) || array_key_exists('pass', $url_parts))
+			return false;
 
 		// Form 2: absolute URL whose origin matches our own base URL
 		if(!is_array($base_parts = parse_url(DevblocksPlatform::services()->url()->write('', true))))

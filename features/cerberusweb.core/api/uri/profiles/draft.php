@@ -298,7 +298,7 @@ class PageSection_ProfilesDraft extends Extension_PageSection {
 		if(
 			$draft_id
 			&& ($draft = DAO_MailQueue::get($draft_id))
-			&& in_array($draft->worker_id, [0, $active_worker->id])
+			&& ($draft->worker_id ? $draft->worker_id == $active_worker->id : $active_worker->is_superuser)
 			&& is_array($draft->params['headers'] ?? null)
 		)
 			$params['headers'] = $draft->params['headers'];
@@ -324,6 +324,18 @@ class PageSection_ProfilesDraft extends Extension_PageSection {
 		unset($params['c']);
 		unset($params['a']);
 		unset($params['module']);
+		
+		// Ignore a closed or deleted status the worker can't set (the editor doesn't offer it)
+		if(
+			(
+				Model_Ticket::STATUS_CLOSED == intval($params['status_id'] ?? 0)
+				&& !$active_worker->hasPriv('core.ticket.actions.close')
+			) || (
+				Model_Ticket::STATUS_DELETED == intval($params['status_id'] ?? 0)
+				&& !$active_worker->hasPriv(sprintf('contexts.%s.delete', CerberusContexts::CONTEXT_TICKET))
+			)
+		)
+			unset($params['status_id']);
 		unset($params['action']);
 		unset($params['view_id']);
 		unset($params['draft_id']);
@@ -433,6 +445,11 @@ class PageSection_ProfilesDraft extends Extension_PageSection {
 			$error = DevblocksPlatform::translate('error.core.no_acl.edit');
 			return false;
 		}
+		
+		if(!$active_worker->hasPriv($is_forward ? 'core.display.actions.forward' : 'core.display.actions.reply')) {
+			$error = DevblocksPlatform::translate('error.core.no_acl.edit');
+			return false;
+		}
 
 		// The message being replied to must be on this ticket
 		if($msg_id && (!($message = DAO_Message::get($msg_id)) || $message->ticket_id != $ticket->id)) {
@@ -468,6 +485,20 @@ class PageSection_ProfilesDraft extends Extension_PageSection {
 		unset($params['c']);
 		unset($params['a']);
 		unset($params['module']);
+		
+		// Ignore a closed or deleted status the worker can't set (the editor doesn't offer it)
+		if(
+			(
+				Model_Ticket::STATUS_CLOSED == intval($params['status_id'] ?? 0)
+				&& Model_Ticket::STATUS_CLOSED != $ticket->status_id
+				&& !$active_worker->hasPriv('core.ticket.actions.close')
+			) || (
+				Model_Ticket::STATUS_DELETED == intval($params['status_id'] ?? 0)
+				&& Model_Ticket::STATUS_DELETED != $ticket->status_id
+				&& !$active_worker->hasPriv(sprintf('contexts.%s.delete', CerberusContexts::CONTEXT_TICKET))
+			)
+		)
+			unset($params['status_id']);
 		unset($params['action']);
 		unset($params['view_id']);
 		unset($params['draft_id']);
@@ -545,14 +576,25 @@ class PageSection_ProfilesDraft extends Extension_PageSection {
 			if(!($draft = DAO_MailQueue::get($draft_id)))
 				return false;
 			
+			// Only continue a reply/forward draft for this same ticket, otherwise save a new one
+			if(
+				!in_array($draft->type, [Model_MailQueue::TYPE_TICKET_REPLY, Model_MailQueue::TYPE_TICKET_FORWARD])
+				|| $draft->ticket_id != $ticket_id
+			) {
+				$draft_id = null;
+				
+			// Drafts without a worker are only editable by admins (otherwise save a new one)
+			} else if(!$draft->worker_id && !$active_worker->is_superuser) {
+				$draft_id = null;
+				
 			// If the draft has no worker, assume it
-			if(!$draft->worker_id) {
+			} else if(!$draft->worker_id) {
 				$fields[DAO_MailQueue::WORKER_ID] = $active_worker->id;
 				$draft->worker_id = $active_worker->id;
 			}
 			
 			// If the draft isn't owned by this worker, save a new one
-			if($draft->worker_id && !in_array($draft->worker_id, $valid_worker_ids))
+			if($draft_id && $draft->worker_id && !in_array($draft->worker_id, $valid_worker_ids))
 				$draft_id = null;
 		}
 		
