@@ -190,7 +190,26 @@ class DAO_TriggerEvent extends Cerb_ORMHelper {
 				return false;
 			}
 		}
-		
+
+		// (ACL) A worker can only use events that are available to the bot's owner (like import)
+		if(
+			(isset($fields[self::BOT_ID]) || isset($fields[self::EVENT_POINT]))
+			&& ($actor_dict = CerberusContexts::polymorphActorToDictionary($actor, false))
+			&& CerberusContexts::CONTEXT_WORKER == $actor_dict->_context
+		) {
+			$behavior = $id ? DAO_TriggerEvent::get($id) : null;
+			$bot = DAO_Bot::get($fields[self::BOT_ID] ?? $behavior?->bot_id ?? 0);
+			$event_point = $fields[self::EVENT_POINT] ?? $behavior?->event_point ?? null;
+			$event_ext = $event_point ? Extension_DevblocksEvent::get($event_point, false) : null;
+			$event_contexts = $event_ext->params['contexts'][0] ?? null;
+
+			// Events without contexts (e.g. data query datasources) are available to every owner
+			if(!$bot || !$event_ext || (is_array($event_contexts) && !array_key_exists($bot->owner_context, $event_contexts))) {
+				$error = "Unable to assign event to this owner.";
+				return false;
+			}
+		}
+
 		return true;
 	}
 	
@@ -1105,7 +1124,26 @@ class Model_TriggerEvent extends DevblocksRecordModel {
 		return $this->_runDecisionTree($dict, $dry_run, $event, $replay);
 	}
 	
+	private static array $_running_bot_ids = [];
+	
+	/**
+	 * Is the innermost running behavior one of this bot's? (e.g. so a bot can read its own config)
+	 */
+	public static function isRunningForBot(int $bot_id) : bool {
+		return $bot_id && end(self::$_running_bot_ids) === $bot_id;
+	}
+	
 	private function _runDecisionTree(DevblocksDictionaryDelegate $dict, $dry_run=false, ?Extension_DevblocksEvent $event=null, array $replay=[]) {
+		self::$_running_bot_ids[] = intval($this->bot_id);
+		
+		try {
+			return $this->_runDecisionTreeAsBot($dict, $dry_run, $event, $replay);
+		} finally {
+			array_pop(self::$_running_bot_ids);
+		}
+	}
+	
+	private function _runDecisionTreeAsBot(DevblocksDictionaryDelegate $dict, $dry_run=false, ?Extension_DevblocksEvent $event=null, array $replay=[]) {
 		$metrics = DevblocksPlatform::services()->metrics();
 		
 		$start_runtime = intval(microtime(true));
