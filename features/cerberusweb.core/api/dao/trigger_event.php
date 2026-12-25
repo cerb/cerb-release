@@ -191,6 +191,26 @@ class DAO_TriggerEvent extends Cerb_ORMHelper {
 			}
 		}
 		
+		// (ACL) A worker can only use events that are available to the bot's owner
+		if(
+			(isset($fields[self::BOT_ID]) || isset($fields[self::EVENT_POINT]))
+			&& ($actor_dict = CerberusContexts::polymorphActorToDictionary($actor, false))
+			&& CerberusContexts::CONTEXT_WORKER == $actor_dict->_context
+		) {
+			$behavior = $id ? DAO_TriggerEvent::get($id) : null;
+			$bot = DAO_Bot::get($fields[self::BOT_ID] ?? $behavior?->bot_id ?? 0);
+			$event_point = $fields[self::EVENT_POINT] ?? $behavior?->event_point ?? null;
+			$event_ext = $event_point ? Extension_DevblocksEvent::get($event_point, false) : null;
+			
+			// Events that don't declare owners are available to all of them, like Extension_DevblocksEvent::getByContext()
+			$event_contexts = $event_ext->params['contexts'][0] ?? null;
+			
+			if(!$bot || !$event_ext || (is_array($event_contexts) && !array_key_exists($bot->owner_context, $event_contexts))) {
+				$error = "Unable to assign event to this owner.";
+				return false;
+			}
+		}
+		
 		return true;
 	}
 	
@@ -1062,6 +1082,17 @@ class Model_TriggerEvent extends DevblocksRecordModel {
 		}
 	}
 	
+	// The bots of the behaviors running now, innermost last
+	private static array $_running_bot_ids = [];
+	
+	/**
+	 * Is the innermost running behavior one of this bot's? Widgets, data queries and chat bots run
+	 * behaviors as the current worker, so the current actor alone can't tell.
+	 */
+	public static function isRunningForBot(int $bot_id) : bool {
+		return $bot_id && $bot_id == end(self::$_running_bot_ids);
+	}
+	
 	public function runDecisionTree(DevblocksDictionaryDelegate $dict, $dry_run=false, Extension_DevblocksEvent $event=null) {
 		return $this->_runDecisionTree($dict, $dry_run, $event);
 	}
@@ -1071,6 +1102,16 @@ class Model_TriggerEvent extends DevblocksRecordModel {
 	}
 	
 	private function _runDecisionTree(DevblocksDictionaryDelegate $dict, $dry_run=false, Extension_DevblocksEvent $event=null, array $replay=[]) {
+		self::$_running_bot_ids[] = intval($this->bot_id);
+		
+		try {
+			return $this->_runDecisionTreeAsBot($dict, $dry_run, $event, $replay);
+		} finally {
+			array_pop(self::$_running_bot_ids);
+		}
+	}
+	
+	private function _runDecisionTreeAsBot(DevblocksDictionaryDelegate $dict, $dry_run=false, Extension_DevblocksEvent $event=null, array $replay=[]) {
 		$metrics = DevblocksPlatform::services()->metrics();
 		
 		$start_runtime = intval(microtime(true));

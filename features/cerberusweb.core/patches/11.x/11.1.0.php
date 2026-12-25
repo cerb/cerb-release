@@ -154,6 +154,28 @@ if($revision < 1493) { // 11.1.19
 }
 
 // ===========================================================================
+// Add `mailbox.ssl_ignore_validation`. Mailboxes now verify the mail server's TLS certificate by
+// default; this opts a mailbox out (e.g. a self-signed development server).
+
+list($columns,) = $db->metaTable('mailbox');
+
+if(!array_key_exists('ssl_ignore_validation', $columns)) {
+	$db->ExecuteMaster("ALTER TABLE mailbox ADD COLUMN ssl_ignore_validation TINYINT UNSIGNED NOT NULL DEFAULT 0");
+}
+
+// ===========================================================================
+// Update the built-in mail routing simulator to only choose messages the worker can read
+
+if($revision < 1495) { // 11.1.21
+	$path = realpath(APP_PATH . '/features/cerberusweb.core/assets/automations/') . '/ai.cerb.routingRuleBuilder.inputChooser.json';
+	
+	if(file_exists($path) && null !== ($automation_data = json_decode(file_get_contents($path), true)))
+		DAO_Automation::importFromJson($automation_data);
+	
+	unset($automation_data);
+}
+
+// ===========================================================================
 // Finish up
 
 return TRUE;

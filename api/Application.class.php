@@ -39,8 +39,8 @@
  * - Jeff Standen and Dan Hildebrandt
  *	 Founders at Webgroup Media LLC; Developers of Cerb
  */
-const APP_BUILD = 2026121901;
-const APP_VERSION = '11.1.20';
+const APP_BUILD = 2026122001;
+const APP_VERSION = '11.1.21';
 
 define("APP_MAIL_PATH", APP_STORAGE_PATH . '/mail/');
 
@@ -2821,14 +2821,17 @@ class CerberusContexts {
 								$events = DevblocksPlatform::services()->event();
 								$event_model = null;
 								
-								if($behavior->event_point == Event_RecordChanged::ID) {
-									// This event runs on every record, so only bots administrators control may handle it
-									if(
+								// These events run on every record, so only bots administrators control may handle them
+								if(
+									in_array($behavior->event_point, [Event_RecordChanged::ID, Event_TaskCreatedByWorker::ID, Event_CommentCreatedByWorker::ID])
+									&& (
 										!($behavior_bot = $behavior->getBot())
 										|| !in_array($behavior_bot->owner_context, [CerberusContexts::CONTEXT_APPLICATION, CerberusContexts::CONTEXT_ROLE])
 									)
-										return false;
-
+								)
+									return false;
+								
+								if($behavior->event_point == Event_RecordChanged::ID) {
 									$event_model = new Model_DevblocksEvent(
 										Event_RecordChanged::ID,
 										[

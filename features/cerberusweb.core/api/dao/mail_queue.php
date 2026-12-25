@@ -218,6 +218,27 @@ class DAO_MailQueue extends Cerb_ORMHelper {
 			}
 		}
 
+		// Transactional drafts set their own sender, so only admins can create them or change their params as a
+		// worker (automations aren't workers). Re-saving the same params, like rescheduling, is allowed.
+		if(
+			($actor_dict = CerberusContexts::polymorphActorToDictionary($actor))
+			&& CerberusContexts::CONTEXT_WORKER == $actor_dict->_context
+			&& !CerberusContexts::isActorAnAdmin($actor_dict)
+		) {
+			$is_now_transactional = Model_MailQueue::TYPE_TRANSACTIONAL == ($fields[self::TYPE] ?? null)
+				&& (!$draft || Model_MailQueue::TYPE_TRANSACTIONAL != $draft->type);
+
+			$is_changing_transactional_params = $draft
+				&& Model_MailQueue::TYPE_TRANSACTIONAL == $draft->type
+				&& array_key_exists(self::PARAMS_JSON, $fields)
+				&& json_decode($fields[self::PARAMS_JSON] ?? '', true) != $draft->params;
+
+			if($is_now_transactional || $is_changing_transactional_params) {
+				$error = "Only administrators can create or modify transactional drafts.";
+				return false;
+			}
+		}
+
 		if(in_array($draft_type, [Model_MailQueue::TYPE_TICKET_REPLY, Model_MailQueue::TYPE_TICKET_FORWARD])) {
 			$ticket_id = intval($fields[self::TICKET_ID] ?? ($draft->ticket_id ?? 0));
 
@@ -254,9 +275,70 @@ class DAO_MailQueue extends Cerb_ORMHelper {
 					return false;
 				}
 			}
+			
+			// File custom fields set on send must also be downloadable by the actor
+			if(is_array($params) && $params !== self::filterCustomFieldFilesByActor($params, $actor)) {
+				$error = "You do not have permission to attach one or more of these files.";
+				return false;
+			}
 		}
 
 		return true;
+	}
+	
+	/**
+	 * Only keep files in File/Files custom field values (`custom_fields`, `message_custom_fields`)
+	 * that the actor can already download, since the record they're set on grants access to them.
+	 */
+	static function filterCustomFieldFilesByActor(array $params, $actor) : array {
+		$custom_fields = DAO_CustomField::getAll();
+		
+		foreach(['custom_fields', 'message_custom_fields'] as $params_key) {
+			if(!is_array($params[$params_key] ?? null))
+				continue;
+			
+			foreach($params[$params_key] as $field_id => $value) {
+				if(!($custom_field = $custom_fields[$field_id] ?? null))
+					continue;
+				
+				if(!in_array($custom_field->type, [Model_CustomField::TYPE_FILE, Model_CustomField::TYPE_FILES]))
+					continue;
+				
+				$is_multiple = Model_CustomField::TYPE_FILES == $custom_field->type;
+				$values = is_array($value) ? $value : [$value];
+				$file_ids = [];
+				
+				// Parse IDs the same way as DAO_CustomFieldValue::formatAndSetFieldValues()
+				foreach($values as $k => $v) {
+					if(is_null($v)) {
+						$file_ids[$k] = 0;
+					} else if(!is_scalar($v)) {
+						$file_ids[$k] = -1;
+					// Removing a file doesn't grant access to it
+					} else if($is_multiple && '-' == substr($v, 0, 1)) {
+						$file_ids[$k] = 0;
+					} else {
+						$file_ids[$k] = intval($is_multiple ? ltrim($v, '+-') : $v);
+					}
+				}
+				
+				$allowed_ids = array_filter($file_ids) ? Context_Attachment::filterDownloadableByActor($file_ids, $actor) : [];
+				
+				// Keep blanks, removals, and downloadable files
+				$allowed_values = array_filter($values, fn($k) => !$file_ids[$k] || in_array($file_ids[$k], $allowed_ids), ARRAY_FILTER_USE_KEY);
+				
+				if($is_multiple) {
+					if(count($allowed_values) != count($values))
+						$params[$params_key][$field_id] = array_values($allowed_values);
+					
+				// A single file can't be an array
+				} else if($values && (is_array($value) || !$allowed_values)) {
+					$params[$params_key][$field_id] = current($allowed_values) ?: '';
+				}
+			}
+		}
+		
+		return $params;
 	}
 
 	/**
@@ -1520,7 +1602,8 @@ class Context_Draft extends Extension_DevblocksContext implements IDevblocksCont
 	const URI = 'draft';
 	
 	static function isReadableByActor($models, $actor) {
-		// Ticket drafts are readable by anyone who can read the ticket; other drafts by everyone
+		// Ticket drafts are readable by anyone who can read the ticket; compose drafts by members of their
+		// group; other drafts only by their owner (and admins)
 
 		if(!($actor = CerberusContexts::polymorphActorToDictionary($actor)))
 			return CerberusContexts::denyEverything($models);
@@ -1545,9 +1628,13 @@ class Context_Draft extends Extension_DevblocksContext implements IDevblocksCont
 			} else if($ticket_id) {
 				$ticket_drafts[$ticket_id][] = $id;
 
-			// Compose/transactional drafts aren't attached to a record
-			} else {
-				$results[$id] = true;
+			// Compose drafts follow the group they're being sent from
+			} else if(
+				Model_MailQueue::TYPE_COMPOSE == ($dict->type ?? null)
+				&& $actor->_context == CerberusContexts::CONTEXT_WORKER
+				&& ($group_id = intval(is_array($dict->params) ? ($dict->params['group_id'] ?? 0) : 0))
+			) {
+				$results[$id] = ($worker = DAO_Worker::get($actor->id)) && $worker->isGroupMember($group_id);
 			}
 		}
 
