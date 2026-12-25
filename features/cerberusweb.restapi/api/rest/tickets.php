@@ -697,6 +697,13 @@ class ChRest_Tickets extends Extension_RestController implements IExtensionRestC
 		if(false === Context_Ticket::isWriteableByActor($ticket, $worker))
 			$this->error(self::ERRNO_CUSTOM, "You do not have write access to this ticket");
 		
+		if(!$worker->hasPriv($is_forward ? 'core.display.actions.forward' : 'core.display.actions.reply'))
+			$this->error(self::ERRNO_ACL, $is_forward ? "You do not have permission to forward tickets" : "You do not have permission to reply to tickets");
+		
+		// Saving a reply without sending it requires that privilege
+		if($dont_send && !$worker->hasPriv('core.mail.save_without_sending'))
+			$this->error(self::ERRNO_ACL, "You do not have permission to save replies without sending them");
+		
 		if(!empty($file_ids))
 			$file_ids = DevblocksPlatform::sanitizeArray($file_ids, 'integer', ['nonzero','unique']);
 		
@@ -900,6 +907,39 @@ class ChRest_Tickets extends Extension_RestController implements IExtensionRestC
 		$from_ids = array_keys($tickets);
 		sort($from_ids); // oldest first
 		$to_id = array_shift($from_ids); // merge into oldest
+		
+		// Ask the record merge policy, like a merge from the worker UI
+		if(($merge_automation = DAO_AutomationEvent::getByName('record.merge'))) {
+			$event_handler = DevblocksPlatform::services()->ui()->eventHandler();
+			$error = null;
+			
+			$initial_state = [
+				'record_type' => 'ticket',
+				'records' => DevblocksDictionaryDelegate::getDictionariesFromModels($tickets, CerberusContexts::CONTEXT_TICKET),
+				'source_ids' => $from_ids,
+				'target_id' => $to_id,
+				'worker__context' => CerberusContexts::CONTEXT_WORKER,
+				'worker_id' => $worker->id,
+			];
+			
+			$event_dict = DevblocksDictionaryDelegate::instance($initial_state);
+			
+			if(($handlers = $merge_automation->getKata($event_dict, $error))) {
+				$automation_results = $event_handler->handleUntilReturn(
+					AutomationTrigger_RecordMerge::ID,
+					$handlers,
+					$initial_state,
+					$error
+				);
+				
+				if($automation_results instanceof DevblocksDictionaryDelegate) {
+					$return = $automation_results->getKeyPath('__return', []);
+					
+					if(array_key_exists('deny', $return))
+						$this->error(self::ERRNO_ACL, $return['deny'] ?: 'This merge is not allowed.');
+				}
+			}
+		}
 		
 		if(!DAO_Ticket::mergeIds($from_ids, $to_id))
 			$this->error(self::ERRNO_PARAM_INVALID, "Failed to merge tickets.");

@@ -93,6 +93,10 @@ class PageSection_ProfilesTask extends Extension_PageSection {
 					case 'library':
 						$prompts = DevblocksPlatform::importGPC($_POST['prompts'] ?? null, 'array', []);
 						
+						// (ACL) Creating records from the library follows the worker's role privileges
+						if(!$active_worker->hasPriv(sprintf('contexts.%s.create', CerberusContexts::CONTEXT_TASK)))
+							throw new Exception_DevblocksAjaxValidationError(DevblocksPlatform::translate('error.core.no_acl.create'));
+						
 						if(empty($package_uri))
 							throw new Exception_DevblocksAjaxValidationError("You must select a package from the library.");
 						
@@ -386,6 +390,10 @@ class PageSection_ProfilesTask extends Extension_PageSection {
 		}
 		
 		// Create batches
+		// (ACL) The worklist must be of this record type, since the job runs on the worklist's type
+		if(!DAO_ContextBulkUpdate::isViewOfContext($view, Context_Task::ID))
+			DevblocksPlatform::dieWithHttpError('The worklist is not of this record type.', 403);
+		
 		$batch_key = DAO_ContextBulkUpdate::createFromView($view, $do);
 		
 		DevblocksPlatform::services()->http()->setHeader('Content-Type', 'application/json; charset=utf-8');

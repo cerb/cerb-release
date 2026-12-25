@@ -298,7 +298,8 @@ class PageSection_ProfilesDraft extends Extension_PageSection {
 		if(
 			$draft_id
 			&& ($draft = DAO_MailQueue::get($draft_id))
-			&& in_array($draft->worker_id, [0, $active_worker->id])
+			// Drafts without a worker can only be continued by admins
+			&& ($draft->worker_id ? $draft->worker_id == $active_worker->id : $active_worker->is_superuser)
 			&& is_array($draft->params['headers'] ?? null)
 		)
 			$params['headers'] = $draft->params['headers'];
@@ -320,6 +321,18 @@ class PageSection_ProfilesDraft extends Extension_PageSection {
 			$params[$k] = $v;
 		}
 
+		// Ignore a closed or deleted status the worker can't set (the editor doesn't offer it)
+		if(
+			(
+				Model_Ticket::STATUS_CLOSED == intval($params['status_id'] ?? 0)
+				&& !$active_worker->hasPriv('core.ticket.actions.close')
+			) || (
+				Model_Ticket::STATUS_DELETED == intval($params['status_id'] ?? 0)
+				&& !$active_worker->hasPriv(sprintf('contexts.%s.delete', CerberusContexts::CONTEXT_TICKET))
+			)
+		)
+			unset($params['status_id']);
+		
 		// We don't need these fields
 		unset($params['c']);
 		unset($params['a']);
@@ -432,6 +445,11 @@ class PageSection_ProfilesDraft extends Extension_PageSection {
 			$error = DevblocksPlatform::translate('error.core.no_acl.edit');
 			return false;
 		}
+		
+		if(!$active_worker->hasPriv($is_forward ? 'core.display.actions.forward' : 'core.display.actions.reply')) {
+			$error = DevblocksPlatform::translate('error.core.no_acl.edit');
+			return false;
+		}
 
 		// The message being replied to must be on this ticket
 		if($msg_id && (!($message = DAO_Message::get($msg_id)) || $message->ticket_id != $ticket->id)) {
@@ -462,6 +480,20 @@ class PageSection_ProfilesDraft extends Extension_PageSection {
 		// Clear owner if not set
 		if(!array_key_exists('owner_id', $params))
 			$params['owner_id'] = 0;
+		
+		// Ignore a closed or deleted status the worker can't set (the editor doesn't offer it)
+		if(
+			(
+				Model_Ticket::STATUS_CLOSED == intval($params['status_id'] ?? 0)
+				&& Model_Ticket::STATUS_CLOSED != $ticket->status_id
+				&& !$active_worker->hasPriv('core.ticket.actions.close')
+			) || (
+				Model_Ticket::STATUS_DELETED == intval($params['status_id'] ?? 0)
+				&& Model_Ticket::STATUS_DELETED != $ticket->status_id
+				&& !$active_worker->hasPriv(sprintf('contexts.%s.delete', CerberusContexts::CONTEXT_TICKET))
+			)
+		)
+			unset($params['status_id']);
 		
 		// We don't need to persist these fields
 		unset($params['c']);
@@ -544,14 +576,25 @@ class PageSection_ProfilesDraft extends Extension_PageSection {
 			if(!($draft = DAO_MailQueue::get($draft_id)))
 				return false;
 			
+			// Only continue a reply/forward draft for this same ticket, otherwise save a new one
+			if(
+				!in_array($draft->type, [Model_MailQueue::TYPE_TICKET_REPLY, Model_MailQueue::TYPE_TICKET_FORWARD])
+				|| $draft->ticket_id != $ticket_id
+			) {
+				$draft_id = null;
+				
+			// Drafts without a worker are only editable by admins (otherwise save a new one)
+			} else if(!$draft->worker_id && !$active_worker->is_superuser) {
+				$draft_id = null;
+				
 			// If the draft has no worker, assume it
-			if(!$draft->worker_id) {
+			} else if(!$draft->worker_id) {
 				$fields[DAO_MailQueue::WORKER_ID] = $active_worker->id;
 				$draft->worker_id = $active_worker->id;
 			}
 			
 			// If the draft isn't owned by this worker, save a new one
-			if($draft->worker_id && !in_array($draft->worker_id, $valid_worker_ids))
+			if($draft_id && $draft->worker_id && !in_array($draft->worker_id, $valid_worker_ids))
 				$draft_id = null;
 		}
 		
@@ -885,6 +928,10 @@ class PageSection_ProfilesDraft extends Extension_PageSection {
 		}
 		
 		// Create batches
+		// (ACL) The worklist must be of this record type, since the job runs on the worklist's type
+		if(!DAO_ContextBulkUpdate::isViewOfContext($view, Context_Draft::ID))
+			DevblocksPlatform::dieWithHttpError('The worklist is not of this record type.', 403);
+		
 		$batch_key = DAO_ContextBulkUpdate::createFromView($view, $do);
 		
 		DevblocksPlatform::services()->http()->setHeader('Content-Type', 'application/json; charset=utf-8');

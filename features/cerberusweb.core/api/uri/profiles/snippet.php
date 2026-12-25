@@ -394,13 +394,17 @@ class PageSection_ProfilesSnippet extends Extension_PageSection {
 		if(!$active_worker->hasPriv(sprintf("contexts.%s.update.bulk", CerberusContexts::CONTEXT_SNIPPET)))
 			DevblocksPlatform::dieWithHttpError(null, 403);
 		
-		// Do: Due
-		if(0 != strlen($owner))
+		// Do: Owner (only administrators can bulk update owners)
+		if(0 != strlen($owner) && $active_worker->is_superuser)
 			$do['owner'] = $owner;
 		
-		// Do: Status
-		if(0 != strlen($status))
+		// Do: Status (deleting requires the snippet delete privilege)
+		if(0 != strlen($status)) {
+			if('delete' == $status && !$active_worker->hasPriv(sprintf('contexts.%s.delete', CerberusContexts::CONTEXT_SNIPPET)))
+				DevblocksPlatform::dieWithHttpError(null, 403);
+			
 			$do['status'] = $status;
+		}
 		
 		// Do: Custom fields
 		$do = DAO_CustomFieldValue::handleBulkPost($do);
@@ -427,6 +431,10 @@ class PageSection_ProfilesSnippet extends Extension_PageSection {
 		}
 		
 		// Create batches
+		// (ACL) The worklist must be of this record type, since the job runs on the worklist's type
+		if(!DAO_ContextBulkUpdate::isViewOfContext($view, CerberusContexts::CONTEXT_SNIPPET))
+			DevblocksPlatform::dieWithHttpError('The worklist is not of this record type.', 403);
+		
 		$batch_key = DAO_ContextBulkUpdate::createFromView($view, $do);
 		
 		DevblocksPlatform::services()->http()->setHeader('Content-Type', 'application/json; charset=utf-8');
