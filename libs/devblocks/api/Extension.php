@@ -1967,8 +1967,18 @@ abstract class Extension_DevblocksContext extends DevblocksExtension implements 
 			unset($results);
 		}
 		
+		// (Security) As keys, a field can't replace the record's own keys (e.g. `bot` on behaviors)
+		$context_ext = $as_keys ? Extension_DevblocksContext::getByAlias($context, true) : null;
+		
 		foreach(array_keys($fields) as $cf_id) {
 			if(!array_key_exists($cf_id, $fields))
+				continue;
+			
+			if(
+				$as_keys
+				&& $context_ext instanceof Extension_DevblocksContext
+				&& DAO_CustomField::isUriReservedForContext($context_ext, strval($fields[$cf_id]->uri))
+			)
 				continue;
 			
 			if($as_keys) {
@@ -2462,7 +2472,8 @@ abstract class Extension_DevblocksEvent extends DevblocksExtension {
 
 	/**
 	 * Whether a behavior may run browser scripts in the active worker's session: only bots with
-	 * administrator authority, or a worker's own bot in that worker's session.
+	 * administrator authority, or a worker's own bot in that worker's own session (not while someone
+	 * is impersonating them).
 	 *
 	 * @internal
 	 */
@@ -2476,6 +2487,7 @@ abstract class Extension_DevblocksEvent extends DevblocksExtension {
 		return CerberusContexts::CONTEXT_WORKER == $bot->owner_context
 			&& ($active_worker = CerberusApplication::getActiveWorker())
 			&& $active_worker->id == $bot->owner_context_id
+			&& !(CerberusApplication::getVisit()?->isImposter())
 			;
 	}
 	
