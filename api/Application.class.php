@@ -39,8 +39,8 @@
  * - Jeff Standen and Dan Hildebrandt
  *	 Founders at Webgroup Media LLC; Developers of Cerb
  */
-const APP_BUILD = 2026122102;
-const APP_VERSION = '12.0.11';
+const APP_BUILD = 2026122902;
+const APP_VERSION = '12.0.12';
 
 define("APP_MAIL_PATH", APP_STORAGE_PATH . '/mail/');
 
@@ -2458,10 +2458,39 @@ class CerberusContexts {
 
 		if(!is_array($vars))
 			$vars = [];
-
+		
+		if(in_array($format, ['html', 'html-cards']))
+			return self::buildActivityLogHtml($log_entry->entry['message'], $vars);
+		
 		return $tpl_builder->build($log_entry->entry['message'], $vars);
 	}
 
+	/**
+	 * Build an activity log message as HTML. The message is text: it's built with markers in place
+	 * of the variables (which are already HTML), escaped, and only then are the variables put back.
+	 */
+	static function buildActivityLogHtml(string $message, array $vars) : string {
+		$tpl_builder = DevblocksPlatform::services()->templateBuilder();
+		
+		$marker_prefix = 'cerbvar' . bin2hex(random_bytes(8)) . 'x';
+		$markers = [];
+		$marker_vars = [];
+		$marker_idx = 0;
+		
+		foreach($vars as $k => $v) {
+			$marker = $marker_prefix . $marker_idx++ . 'x';
+			$markers[$marker] = is_scalar($v) ? strval($v) : '';
+			$marker_vars[$k] = $marker;
+		}
+		
+		$output = $tpl_builder->build($message, $marker_vars);
+		
+		if(!is_string($output))
+			return '';
+		
+		return strtr(DevblocksPlatform::strEscapeHtml($output), $markers);
+	}
+	
 	static function parseContextUrl($url) {
 		// Handle the cerb:type:id format
 		if(
@@ -3652,8 +3681,9 @@ class CerberusSettingsDefaults {
 	const AUTH_SSO_SERVICE_IDS = "";
 };
 
-class Cerb_DevblocksSessionHandler implements IDevblocksHandler_Session {
+class Cerb_DevblocksSessionHandler implements IDevblocksHandler_Session, SessionUpdateTimestampHandlerInterface {
 	private string $_data = '';
+	private ?string $_read_token = null;
 
 	static function getStatelessUris() : array {
 		// No cookie for resources or icons
@@ -3706,6 +3736,7 @@ class Cerb_DevblocksSessionHandler implements IDevblocksHandler_Session {
 			}
 
 			$this->_data = $session['session_data'];
+			$this->_read_token = $id;
 			return $this->_data;
 		}
 
@@ -3745,6 +3776,11 @@ class Cerb_DevblocksSessionHandler implements IDevblocksHandler_Session {
 		$db->ExecuteMaster($sql, _DevblocksDatabaseManager::OPT_NO_READ_AFTER_WRITE);
 
 		if(0==$db->Affected_Rows()) {
+			// (Security) A session that existed when this request read it was deleted since (e.g. signed
+			// out, ended by an admin or a password reset), so don't create it again
+			if($this->_read_token === $id)
+				return true;
+			
 			// Insert
 			$sql = sprintf("INSERT IGNORE INTO devblocks_session (session_id, session_token, created, updated, user_id, user_ip, user_agent, session_data) ".
 				"VALUES (%s, %s, %d, %d, %d, %s, %s, %s)",
@@ -3770,11 +3806,46 @@ class Cerb_DevblocksSessionHandler implements IDevblocksHandler_Session {
 		if(!self::isReady())
 			return false;
 		
-		if(40 == strlen($id)) {
-			$db->ExecuteMaster(sprintf("DELETE FROM devblocks_session WHERE session_id = %s", $db->qstr($id)));
-		} else {
-			$db->ExecuteMaster(sprintf("DELETE FROM devblocks_session WHERE session_token = %s", $db->qstr($id)));
-		}
+		// (Security) Always by the cookie value, so rotating a session at login removes the old one
+		$db->ExecuteMaster(sprintf("DELETE FROM devblocks_session WHERE session_token = %s", $db->qstr($id)));
+		return true;
+	}
+	
+	/**
+	 * Strict session mode: only use a session ID that we issued and still have.
+	 */
+	function validateId(string $id): bool {
+		$db = DevblocksPlatform::services()->database();
+		
+		if(!self::isReady())
+			return false;
+		
+		return (bool) $db->GetOneMaster(sprintf("SELECT 1 FROM devblocks_session WHERE session_token = %s", $db->qstr($id)));
+	}
+	
+	function updateTimestamp(string $id, string $data): bool {
+		// read() already records activity on the session
+		return true;
+	}
+	
+	/**
+	 * Delete sessions by their row ID (e.g. from Setup > Sessions), never the cookie value.
+	 */
+	static function destroyByIds(array $ids) : bool {
+		$db = DevblocksPlatform::services()->database();
+		
+		if(!self::isReady())
+			return false;
+		
+		$ids = array_filter($ids, fn($id) => is_string($id) && 40 == strlen($id) && ctype_xdigit($id));
+		
+		if(!$ids)
+			return true;
+		
+		$db->ExecuteMaster(sprintf("DELETE FROM devblocks_session WHERE session_id IN (%s)",
+			implode(',', array_map(fn($id) => $db->qstr($id), $ids))
+		));
+		
 		return true;
 	}
 
@@ -4235,8 +4306,25 @@ class CerbLoginWorkerAuthState {
 		return $this;
 	}
 	
+	/**
+	 * (Security) Give the browser a new session ID whenever a sign-in step succeeds, so a session ID
+	 * that someone else knew (or planted) before that step can't share the result.
+	 */
+	private function _rotateSessionId() : void {
+		static $is_rotated = false;
+		
+		if($is_rotated || PHP_SESSION_ACTIVE != session_status() || headers_sent())
+			return;
+		
+		if(session_regenerate_id(true))
+			$is_rotated = true;
+	}
+	
 	function setIsPasswordAuthenticated($bool) {
 		$this->is_password_authenticated = boolval($bool);
+		
+		if($this->is_password_authenticated)
+			$this->_rotateSessionId();
 
 		// Require MFA as soon as a password is accepted, rather than relying on a later step in the login flow
 		if(
@@ -4255,6 +4343,10 @@ class CerbLoginWorkerAuthState {
 	
 	function setIsMfaAuthenticated($bool) {
 		$this->is_mfa_authenticated = boolval($bool);
+		
+		if($this->is_mfa_authenticated)
+			$this->_rotateSessionId();
+		
 		return $this;
 	}
 	
@@ -4275,6 +4367,10 @@ class CerbLoginWorkerAuthState {
 	
 	function setIsSSOAuthenticated($bool) {
 		$this->is_sso_authenticated = boolval($bool);
+		
+		if($this->is_sso_authenticated)
+			$this->_rotateSessionId();
+		
 		return $this;
 	}
 	
@@ -4285,6 +4381,11 @@ class CerbLoginWorkerAuthState {
 	
 	function setParam($key, $value) {
 		$this->params[$key] = $value;
+		
+		// Account recovery steps
+		if(in_array($key, ['recover.code.given', 'recover.verified']) && $value)
+			$this->_rotateSessionId();
+		
 		return $this;
 	}
 	

@@ -171,7 +171,12 @@ class DAO_MailQueue extends Cerb_ORMHelper {
 		if(!self::_onBeforeUpdateByActorCheckContextPrivs($actor, $context, $id, $error))
 			return false;
 		
-		if(array_key_exists(self::TYPE, $fields) && in_array($fields[self::TYPE], ['mail.compose','ticket.reply','ticket.forward'])) {
+		// The draft's type, whether it's changing or not
+		$draft = $id ? DAO_MailQueue::get($id) : null;
+		$draft_type = $fields[self::TYPE] ?? ($draft->type ?? null);
+		
+		// (Security) Check the draft's sender on every change, even when the type isn't changing
+		if(in_array($draft_type, ['mail.compose','ticket.reply','ticket.forward'])) {
 			if(array_key_exists(self::WORKER_ID, $fields)) {
 				$worker_id = $fields[self::WORKER_ID] ?? null;
 				
@@ -186,10 +191,6 @@ class DAO_MailQueue extends Cerb_ORMHelper {
 				}
 			}
 		}
-
-		// Replies and forwards must target a ticket the actor can modify
-		$draft = $id ? DAO_MailQueue::get($id) : null;
-		$draft_type = $fields[self::TYPE] ?? ($draft->type ?? null);
 
 		// Workers can only compose from groups they're members of
 		if(
@@ -262,6 +263,17 @@ class DAO_MailQueue extends Cerb_ORMHelper {
 			}
 		}
 
+		// (Security) Queueing a draft to send needs the same role privileges as sending it from the web
+		if(
+			!empty($fields[self::IS_QUEUED])
+			&& ($actor_dict = CerberusContexts::polymorphActorToDictionary($actor))
+			&& CerberusContexts::CONTEXT_WORKER == $actor_dict->_context
+			&& ($actor_worker = DAO_Worker::get($actor_dict->id))
+			&& !self::_isQueueAllowedByWorkerPrivs($actor_worker, $draft_type, array_key_exists(self::PARAMS_JSON, $fields) ? json_decode($fields[self::PARAMS_JSON] ?? '', true) : ($draft->params ?? []), $error)
+		) {
+			return false;
+		}
+		
 		// Attached files must already be downloadable by the actor (or already be on this draft)
 		if(array_key_exists(self::PARAMS_JSON, $fields)) {
 			$params = json_decode($fields[self::PARAMS_JSON] ?? '', true);
@@ -283,6 +295,51 @@ class DAO_MailQueue extends Cerb_ORMHelper {
 			}
 		}
 
+		return true;
+	}
+	
+	/**
+	 * Whether a worker's role allows sending a draft of this type with these params
+	 */
+	private static function _isQueueAllowedByWorkerPrivs(Model_Worker $worker, ?string $draft_type, $params, &$error=null) : bool {
+		if(!is_array($params))
+			$params = [];
+		
+		$privs = [];
+		
+		switch($draft_type) {
+			case Model_MailQueue::TYPE_COMPOSE:
+				$privs[] = sprintf('contexts.%s.create', CerberusContexts::CONTEXT_TICKET);
+				break;
+			
+			case Model_MailQueue::TYPE_TICKET_REPLY:
+				$privs[] = 'core.display.actions.reply';
+				break;
+			
+			case Model_MailQueue::TYPE_TICKET_FORWARD:
+				$privs[] = 'core.display.actions.forward';
+				break;
+			
+			default:
+				return true;
+		}
+		
+		if(Model_Ticket::STATUS_CLOSED == intval($params['status_id'] ?? -1))
+			$privs[] = 'core.ticket.actions.close';
+		
+		if(Model_Ticket::STATUS_DELETED == intval($params['status_id'] ?? -1))
+			$privs[] = sprintf('contexts.%s.delete', CerberusContexts::CONTEXT_TICKET);
+		
+		if(!empty($params['options_dont_send']))
+			$privs[] = 'core.mail.save_without_sending';
+		
+		foreach($privs as $priv) {
+			if(!$worker->hasPriv($priv)) {
+				$error = DevblocksPlatform::translate('error.core.no_acl.edit');
+				return false;
+			}
+		}
+		
 		return true;
 	}
 	
@@ -719,6 +776,9 @@ class DAO_MailQueue extends Cerb_ORMHelper {
 		
 		if(array_key_exists('gpg_sign', $properties))
 			$params['options_gpg_sign'] = $properties['gpg_sign'];
+		
+		if(array_key_exists('dont_send', $properties))
+			$params['options_dont_send'] = $properties['dont_send'] ? 1 : 0;
 		
 		if(array_key_exists('is_forward', $properties))
 			$params['is_forward'] = $properties['is_forward'];

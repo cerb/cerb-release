@@ -1053,6 +1053,30 @@ class CerberusMail {
 		$message_properties['content'] = implode("\n", $lines_out);
 	}
 	
+	/**
+	 * Indent lines that start with '#' so text from someone else (a forwarded message, a sender's
+	 * name) can't run as the sending worker's #commands.
+	 */
+	static function escapeHashCommands(string $text) : string {
+		return preg_replace('/(^|[\r\n])#/', '$1 #', $text);
+	}
+	
+	/**
+	 * (Security) Render a worker's message template so only lines the worker wrote can start with `#`
+	 * (#commands, ## comments). Text from placeholders (e.g. a sender's message) is escaped.
+	 */
+	static function buildTemplateKeepingHashCommands(string $template, callable $build) : string|false {
+		$marker = '__cerbhash' . bin2hex(random_bytes(8)) . '__';
+		
+		// Not a Twig comment's closing `#}`
+		$template = preg_replace('/(^|[\r\n])#(?!\})/', '$1' . $marker, $template);
+		
+		if(false === ($output = $build($template)))
+			return false;
+		
+		return str_replace($marker, '#', self::escapeHashCommands(strval($output)));
+	}
+	
 	static function parseReplyHashCommands(Model_worker $worker, array &$message_properties, array &$commands) {
 		$lines_in = DevblocksPlatform::parseCrlfString($message_properties['content'], true, false);
 		$lines_out = [];
@@ -1303,7 +1327,8 @@ class CerberusMail {
 		$sender_name = $sender->getName();
 		
 		$url_writer = DevblocksPlatform::services()->url();
-		$ticket_url = $url_writer->write(sprintf('c=profiles&w=ticket&mask=%s', $ticket->mask), true);
+		// The helpdesk's own URL, never one from a portal request's proxy headers
+		$ticket_url = $url_writer->writeNoProxy(sprintf('c=profiles&w=ticket&mask=%s', $ticket->mask), true);
 
 		if($relay_spoof_from) {
 			$replyto = $group->getReplyTo($ticket->bucket_id);
@@ -1325,9 +1350,10 @@ class CerberusMail {
 				"## %s%s wrote:\r\n".
 				"%s",
 				$ticket_url,
-				(!empty($sender_name) ? ($sender_name . ' ') : ''),
+				(!empty($sender_name) ? (preg_replace('/[\r\n]+/', ' ', $sender_name) . ' ') : ''),
 				$sender->email,
-				$message->getContent()
+				// (Security) Quote the sender's text, so its lines can't run as commands when the worker replies
+				DevblocksPlatform::services()->string()->indentWith(trim($message->getContent()), '> ')
 			);
 		}
 		

@@ -4,12 +4,15 @@
 		<testsuite name="Devblocks Platform">
 			<file>devblocks/DevblocksEngineTest.php</file>
 			<file>devblocks/DevblocksPlatformTest.php</file>
+			<file>devblocks/DevblocksSearchParamsTest.php</file>
 			<file>devblocks/services/DevblocksCacheTest.php</file>
 			<file>devblocks/services/DevblocksDateTest.php</file>
 			<file>devblocks/services/DevblocksStringTest.php</file>
 			<file>devblocks/services/DevblocksSearchTest.php</file>
 			<file>devblocks/services/DevblocksStatsTest.php</file>
 			<file>devblocks/services/DevblocksMfaTest.php</file>
+			<file>devblocks/services/DevblocksGpgTest.php</file>
+			<file>devblocks/services/DevblocksValidationTest.php</file>
 			<file>devblocks/services/DevblocksDictionaryTest.php</file>
 			<file>devblocks/services/DevblocksQueryTest.php</file>
 			<file>devblocks/services/DevblocksQueueTest.php</file>
@@ -21,7 +24,10 @@
 		</testsuite>
 		<testsuite name="Cerb">
 			<file>cerb/CerberusApplicationUtilsTest.php</file>
+			<file>cerb/CerbQuickSearchLexerTest.php</file>
 			<file>cerb/CerberusMailTest.php</file>
+			<file>cerb/CerberusParserTest.php</file>
+			<file>cerb/CerberusContextsTest.php</file>
 		</testsuite>
 	</testsuites>
 </phpunit>

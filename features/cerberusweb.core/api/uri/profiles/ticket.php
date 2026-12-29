@@ -425,6 +425,7 @@ class PageSection_ProfilesTicket extends Extension_PageSection {
 			if(0 != $signature_pos)
 				$content .= "#signature\n\n";
 			
+			$forward_start = strlen($content);
 			$content .= DevblocksPlatform::translate('display.reply.forward.banner') . "\n";
 			
 			if(array_key_exists('subject', $message_headers))
@@ -458,6 +459,9 @@ class PageSection_ProfilesTicket extends Extension_PageSection {
 				);
 
 			$content .= "\n" . trim($message->getContent());
+			
+			// (Security) The forwarded headers and text are someone else's, so they can't run as #commands
+			$content = substr($content, 0, $forward_start) . CerberusMail::escapeHashCommands(substr($content, $forward_start));
 			
 		// Normal reply (non-forward)
 		} else {
@@ -504,12 +508,14 @@ class PageSection_ProfilesTicket extends Extension_PageSection {
 			$tpl->assign('suggested_recipients', DAO_Ticket::findMissingRequestersInHeaders($message_headers, $requesters));
 			
 			// If quoting content
-			if(in_array($reply_mode, [0,2])) {
+			// (Security) Don't quote an incoming encrypted message back to its sender, since Cerb decrypts it for any sender
+			if(in_array($reply_mode, [0,2]) && ($is_forward || !($message->was_encrypted && !$message->is_outgoing))) {
 				$quoted_content = vsprintf(
 					DevblocksPlatform::translate('display.reply.reply_banner'),
 					[
 						DevblocksPlatform::services()->date()->formatTime('D, d M Y', $message->created_date),
-						$message->getSender()->getNameWithEmail() ?? ''
+						// (Security) A sender's name is one line, so it can't add #commands above the quote
+						preg_replace('/[\r\n]+/', ' ', $message->getSender()->getNameWithEmail() ?? '')
 					]
 				);
 				
@@ -1054,7 +1060,10 @@ EOD;
 			DevblocksPlatform::dieWithHttpError(null, 403);
 		
 		// Saving a reply without sending it requires that privilege
-		if('save' == ($draft->params['reply_mode'] ?? null) && !$active_worker->hasPriv('core.mail.save_without_sending'))
+		if(
+			('save' == ($draft->params['reply_mode'] ?? null) || !empty($draft->params['options_dont_send']))
+			&& !$active_worker->hasPriv('core.mail.save_without_sending')
+		)
 			DevblocksPlatform::dieWithHttpError(null, 403);
 		
 		$error = null;
@@ -1135,7 +1144,8 @@ EOD;
 				$output = $tpl_builder->build($html_template->content, $dict);
 			}
 			
-			$filter = new Cerb_HTMLPurifier_URIFilter_Email(true);
+			// Outside images only from the allowlist, since replies quote senders' text
+			$filter = new Cerb_HTMLPurifier_URIFilter_Email(false);
 			$output = DevblocksPlatform::purifyHTML($output, true, true, [$filter]);
 			
 		} else {

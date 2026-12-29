@@ -30,7 +30,8 @@ class Controller_Webhooks implements DevblocksHttpRequestHandler {
 		]);
 		$dict->mergeKeys('webhook_', DevblocksDictionaryDelegate::getDictionaryFromModel($webhook, CerberusContexts::CONTEXT_WEBHOOK_LISTENER));
 		
-		$this->respond($webhook->automations_kata, $dict, $error);
+		// Listener responses are served from the Cerb origin, so only admin bots' legacy behaviors run
+		$this->respond($webhook->automations_kata, $dict, $error, true);
 	}
 	
 	/**
@@ -115,7 +116,7 @@ class Controller_Webhooks implements DevblocksHttpRequestHandler {
 		
 		if(array_key_exists('headers', $results) && is_array($results['headers'])) {
 			foreach($results['headers'] as $header_k => $header_v) {
-				DevblocksPlatform::services()->http()->setHeader($header_k, $header_v);
+				DevblocksPlatform::services()->http()->setUntrustedHeader(strval($header_k), strval($header_v));
 			}
 		}
 		
@@ -167,7 +168,7 @@ class Controller_Webhooks implements DevblocksHttpRequestHandler {
 		
 		if(isset($dict->_http_response_headers) && is_array($dict->_http_response_headers)) {
 			foreach($dict->_http_response_headers as $header_k => $header_v) {
-				DevblocksPlatform::services()->http()->setHeader($header_k, $header_v);
+				DevblocksPlatform::services()->http()->setUntrustedHeader(strval($header_k), strval($header_v));
 			}
 		}
 		

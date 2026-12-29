@@ -836,6 +836,61 @@ class CerberusParser {
 	 * A verified signature only marks the message as signed when the signed part is the whole
 	 * message ($is_root), so it can't vouch for other parts the signer never signed.
 	 */
+	/**
+	 * The exact signed text and detached signature of a PGP multipart/signed part, or false.
+	 *
+	 * (Security) The signed text is the first part exactly as the MIME parser found it, since that's
+	 * what is shown. Searching for the boundary ourselves could verify text that isn't shown.
+	 *
+	 * @internal
+	 */
+	static function getPgpSignedContent($part) : array|false {
+		// We only care about PGP signatures
+		if(0 != strcasecmp('application/pgp-signature', $part->data['content-protocol'] ?? ''))
+			return false;
+		
+		if($part->get_child_count() != 3)
+			return false;
+		
+		// A signed message is never encoded as a whole (RFC 2045 6.4); decoding it could change what's signed
+		if(!in_array(DevblocksPlatform::strLower($part->data['transfer-encoding'] ?? ''), ['', '7bit', '8bit', 'binary']))
+			return false;
+		
+		$part_signed = $part->get_child(1);
+		$part_signature = $part->get_child(2);
+		
+		// The second part must be the signature, not more content shown as the message, and it can't
+		// have parts of its own, since those would be shown too
+		if(
+			0 != strcasecmp('application/pgp-signature', $part_signature->data['content-type'] ?? '')
+			|| $part_signature->get_child_count() > 1
+		)
+			return false;
+		
+		$body_start = intval($part->data['starting-pos-body'] ?? 0);
+		$signed_start = intval($part_signed->data['starting-pos'] ?? 0);
+		$signature_start = intval($part_signature->data['starting-pos'] ?? 0);
+		
+		if($signed_start < $body_start || $signature_start <= $signed_start)
+			return false;
+		
+		// Up to the line break before the boundary line that starts the signature part (not signed)
+		$signed_content = preg_replace(
+			'#\r?\n--[^\r\n]*\r?\n\z#',
+			'',
+			substr(
+				$part->extract_body(MAILPARSE_EXTRACT_RETURN),
+				$signed_start - $body_start,
+				$signature_start - $signed_start
+			)
+		);
+		
+		return [
+			$signed_content,
+			$part_signature->extract_body(MAILPARSE_EXTRACT_RETURN),
+		];
+	}
+	
 	static private function _recurseMimeParts($part, &$results, &$mime_meta=[], bool $is_root=true) {
 		if(!($part instanceof MimeMessage))
 			return false;
@@ -863,22 +918,10 @@ class CerberusParser {
 				$do_ignore = true;
 				$do_recurse = true;
 				
-				// We only care about PGP signatures
-				if(0 != strcasecmp('application/pgp-signature', $part->data['content-protocol']))
+				if(!($signed = self::getPgpSignedContent($part)))
 					break;
 				
-				if($part->get_child_count() != 3)
-					break;
-				
-				$raw_body = $part->extract_body(MAILPARSE_EXTRACT_RETURN);
-				
-				$boundary = $part->data['content-boundary'];
-				$boundary_parts = preg_split("#\\r?\\n--" . preg_quote($boundary) . '#', $raw_body);
-				$signed_content = ltrim($boundary_parts[1]);
-				
-				$part_signature = $part->get_child(2);
-				
-				$signature = $part_signature->extract_body(MAILPARSE_EXTRACT_RETURN);
+				[$signed_content, $signature] = $signed;
 				
 				// Denote valid signature on saved message
 				if($is_root && ($info = $gpg->verify($signed_content, $signature))) {
@@ -2300,6 +2343,7 @@ class CerberusParser {
 		if($is_authenticated) {
 			if(
 				!Context_Ticket::isWriteableByActor($proxy_ticket, $proxy_worker)
+				|| !$proxy_worker->hasPriv('core.display.actions.reply')
 				|| (is_numeric($is_authenticated) && (!($relay_message = DAO_Message::get($is_authenticated)) || $relay_message->ticket_id != $proxy_ticket->id))
 			) {
 				$model->setExitState(CerberusParserModel::STATE_FAILED, "Worker relay is not permitted on this ticket");
@@ -2444,7 +2488,9 @@ class CerberusParser {
 						break;
 					case 'c':
 					case 'closed':
-						$properties['status_id'] = Model_Ticket::STATUS_CLOSED;
+						// (ACL) Closing needs that role privilege
+						if($proxy_worker->hasPriv('core.ticket.actions.close'))
+							$properties['status_id'] = Model_Ticket::STATUS_CLOSED;
 						break;
 				}
 				
@@ -2507,6 +2553,12 @@ class CerberusParser {
 				&& null !== ($response[1] ?? null)
 			) {
 				$model->setMessageId($response[1]);
+			}
+			
+			// (ACL) Comments and notes need that role privilege
+			if(!$proxy_worker->hasPriv(sprintf('contexts.%s.create', CerberusContexts::CONTEXT_COMMENT))) {
+				$comments = [];
+				$notes = [];
 			}
 			
 			// Comments

@@ -793,10 +793,13 @@ class _DevblocksSheetServiceTypes {
 					$svg_data = '';
 				}
 				
-				if(!($img = $sanitizer->sanitize($svg_data)))
+				if(!is_string($svg_data) || !($img = $sanitizer->sanitize($svg_data)))
 					return '';
 				
-				return $img;
+				// (Security) A self-contained image, since the browser loads nothing an image's svg refers to
+				return sprintf('<img src="data:image/svg+xml;base64,%s" style="vertical-align:middle;">',
+					base64_encode($img)
+				);
 			
 			} else if(
 				array_key_exists('record_uri', $column_params)
@@ -1141,9 +1144,12 @@ class _DevblocksSheetServiceTypes {
 			}
 			
 			if(array_key_exists('query', $column_params)) {
-				$search_query = $column_params['query'];
+				// The sheet author's own query may use placeholders
+				$search_query = $tpl_builder->build($column_params['query'], $sheet_dict);
 			} else if(array_key_exists('query_key', $column_params)) {
+				// (Security) Values from the record are plain text, never a template
 				$search_query = $sheet_dict->get($column_params['query_key']);
+				$search_query = is_scalar($search_query) ? strval($search_query) : '';
 			} else if(array_key_exists('query_template', $column_params)) {
 				$search_query = $tpl_builder->build($column_params['query_template'], $sheet_dict);
 				$search_query = DevblocksPlatform::purifyHTML($search_query, false, true, [$filter]);
@@ -1158,7 +1164,7 @@ class _DevblocksSheetServiceTypes {
 				if(!($context_ext = Extension_DevblocksContext::getByAlias($search_context, true)))
 					return '';
 				
-				if(false === ($search_query = $tpl_builder->build($search_query, $sheet_dict)))
+				if(false === $search_query)
 					return '';
 				
 				$icon = '';
@@ -1205,9 +1211,12 @@ class _DevblocksSheetServiceTypes {
 			}
 			
 			if(array_key_exists('query', $column_params)) {
-				$search_query = $column_params['query'];
+				// The sheet author's own query may use placeholders
+				$search_query = $tpl_builder->build($column_params['query'], $sheet_dict);
 			} else if(array_key_exists('query_key', $column_params)) {
+				// (Security) Values from the record are plain text, never a template
 				$search_query = $sheet_dict->get($column_params['query_key']);
+				$search_query = is_scalar($search_query) ? strval($search_query) : '';
 			} else if(array_key_exists('query_template', $column_params)) {
 				$search_query = $tpl_builder->build($column_params['query_template'], $sheet_dict);
 				$search_query = DevblocksPlatform::purifyHTML($search_query, false, true, [$filter]);
@@ -1215,7 +1224,7 @@ class _DevblocksSheetServiceTypes {
 				$search_query = '';
 			}
 			
-			if(!($query = $tpl_builder->build($search_query, $sheet_dict)))
+			if(!($query = $search_query))
 				return;
 			
 			if(!$search_context || !($context_ext = Extension_DevblocksContext::getByAlias($search_context, true)))
@@ -1325,6 +1334,10 @@ class _DevblocksSheetServiceTypes {
 				if($value >= $threshold)
 					$color = $threshold_color;
 			}
+			
+			// (Security) Only a color, never other CSS
+			if(!is_string($color) || !preg_match('/^(#[0-9a-fA-F]{3,8}|[a-zA-Z]+|(rgb|rgba|hsl|hsla)\([0-9.,%\s\/]+\)|var\(--[a-zA-Z0-9_-]+\))$/', trim($color)))
+				$color = 'rgb(175,175,175)';
 			
 			if('text' == ($environment['format'] ?? null)) {
 				return intval($value);

@@ -161,4 +161,29 @@ class CerberusMailTest extends TestCase {
 		$actual = CerberusMail::decodeMimeHeader("=?ISO-8859-1?Q?Keld=20J=F8rn=20Simonsen?= <keld@example.com>");
 		$this->assertEquals($expected, $actual);
 	}
-};
+	
+	public function testEscapeHashCommands() {
+		// Lines from someone else that start with '#' can't run as the worker's #commands
+		$this->assertEquals(
+			" #comment hi\nText #notacommand\n #start note\r #unwatch",
+			CerberusMail::escapeHashCommands("#comment hi\nText #notacommand\n#start note\r#unwatch")
+		);
+		
+		$this->assertEquals('No commands', CerberusMail::escapeHashCommands('No commands'));
+	}
+	
+	public function testBuildTemplateKeepingHashCommands() {
+		$tpl_builder = DevblocksPlatform::services()->templateBuilder();
+		$dict = DevblocksDictionaryDelegate::instance(['content' => "Hello\n#close\n#comment outside"]);
+		
+		// The worker's own #commands and ## comments stay; placeholder text is escaped
+		$this->assertEquals(
+			"#unwatch\n## Note\nHello\n #close\n #comment outside\n#comment ok",
+			CerberusMail::buildTemplateKeepingHashCommands(
+				"#unwatch\n## Note\n{{content}}\n#comment {# hidden #}ok",
+				fn($template) => $tpl_builder->build($template, $dict)
+			)
+		);
+	}
+}
+

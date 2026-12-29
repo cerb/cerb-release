@@ -238,7 +238,8 @@ class DAO_Ticket extends Cerb_ORMHelper {
 		if(empty($participant_ids) || empty($message_ids))
 			return false;
 		
-		$result = $db->GetOneReader(sprintf("SELECT COUNT(t.id) from message m inner join ticket t on (t.id=m.ticket_id) inner join requester r on (r.ticket_id=t.id) where r.address_id in (%s) and m.id in (%s)",
+		// (Security) Never authorize files from encrypted messages (Cerb decrypts them for any sender), or from replies that were never sent
+		$result = $db->GetOneReader(sprintf("SELECT COUNT(t.id) from message m inner join ticket t on (t.id=m.ticket_id) inner join requester r on (r.ticket_id=t.id) where r.address_id in (%s) and m.id in (%s) and m.was_encrypted = 0 and m.is_not_sent = 0",
 			implode(',', DevblocksPlatform::sanitizeArray($participant_ids, 'int')),
 			implode(',', DevblocksPlatform::sanitizeArray($message_ids, 'int'))
 		));
@@ -1336,7 +1337,10 @@ class DAO_Ticket extends Cerb_ORMHelper {
 						'bucket_id' => $dict->bucket_id,
 						'to' => $dict->requester_emails,
 						'subject' => $dict->subject,
-						'content' => $tpl_builder->build($message_properties['content'], $dict),
+						'content' => CerberusMail::buildTemplateKeepingHashCommands(
+							strval($message_properties['content']),
+							fn($template) => $tpl_builder->build($template, $dict)
+						),
 						'worker_id' => $message_properties['worker_id'],
 					);
 					

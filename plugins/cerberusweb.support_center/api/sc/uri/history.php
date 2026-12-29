@@ -45,10 +45,9 @@ class UmScHistoryController extends Extension_UmScController {
 			// Query
 			$query = '';
 			
-			if(@$prompts['created']) {
-				$query .= sprintf('created:"%s" ',
-					str_replace('"', '', $prompts['created'])
-				);
+			// Quotes and backslashes can't appear in a date range, and would let the value escape its quotes
+			if(is_string($prompts['created'] ?? null) && ($created = trim(str_replace(['"', '\\'], '', $prompts['created'])))) {
+				$query .= sprintf('created:"%s" ', $created);
 			}
 			
 			if(@$prompts['status']) {
@@ -57,10 +56,17 @@ class UmScHistoryController extends Extension_UmScController {
 				);
 			}
 			
-			if(@$prompts['keywords']) {
-				$query .= sprintf('%s ',
-					str_replace(':', '', $prompts['keywords'])
-				);
+			if(is_string($prompts['keywords'] ?? null)) {
+				// Keywords are only text: no filters, groups, lists, negation, placeholders, escapes or operators
+				$keywords = str_replace([':', '(', ')', '[', ']', '{', '}', '<', '>', '!', '\\'], '', $prompts['keywords']);
+				$keywords = preg_replace_callback('#\b(AND|OR)\b#', fn($m) => DevblocksPlatform::strLower($m[1]), $keywords);
+				
+				if(substr_count($keywords, '"') % 2)
+					$keywords = str_replace('"', '', $keywords);
+				
+				// (Security) Never match the decrypted content of encrypted messages, or unsent replies
+				if(($keywords = trim($keywords)))
+					$query .= sprintf('messages:(isEncrypted:n isNotSent:n %s) ', $keywords);
 			}
 			
 			// View
@@ -114,11 +120,35 @@ class UmScHistoryController extends Extension_UmScController {
 			$messages = DAO_Message::getMessagesByTicket($ticket->id);
 			$messages = array_reverse($messages, true);
 			
+			// (Security) Replies a worker saved without sending were never sent to the customer
+			$messages = array_filter($messages, fn($message) => !$message->is_not_sent);
+			
+			// (Security) Cerb decrypts encrypted mail for any sender, so the portal never shows its decrypted content
+			$encrypted_message_ids = [];
+			
+			foreach($messages as $message_id => $message) {
+				if(!$message->was_encrypted)
+					continue;
+				
+				$encrypted_message_ids[] = $message_id;
+				
+				$message = clone $message;
+				$message->storage_extension = '';
+				$message->storage_key = '';
+				$message->html_attachment_id = 0;
+				$messages[$message_id] = $message;
+			}
+			
 			$tpl->assign('ticket', $ticket);
 			$tpl->assign('participants', $participants);
 			$tpl->assign('messages', $messages);
+			$tpl->assign('encrypted_message_ids', $encrypted_message_ids);
 			
 			$attachments = DAO_Attachment::getByContextIds(CerberusContexts::CONTEXT_MESSAGE, array_keys($messages), false);
+			
+			foreach($encrypted_message_ids as $message_id)
+				unset($attachments[$message_id]);
+			
 			$tpl->assign('attachments', $attachments);
 			
 			$badge_extensions = DevblocksPlatform::getExtensions('cerberusweb.support_center.message.badge', true);

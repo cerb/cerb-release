@@ -4244,7 +4244,10 @@ abstract class C4_AbstractView {
 						
 						// Templates
 						$subject = $tpl_builder->build($message_properties['subject'], $dict);
-						$body = $tpl_builder->build($message_properties['content'], $dict);
+						$body = CerberusMail::buildTemplateKeepingHashCommands(
+							strval($message_properties['content']),
+							fn($template) => $tpl_builder->build($template, $dict)
+						);
 						
 						$json_params = array(
 							'to' => $dict->broadcast_email__label,
@@ -4384,6 +4387,9 @@ class CerbQuickSearchLexer {
 		$quotes = [];
 		$start = 0;
 		
+		// (Security) Literal `<$` in the query can never be read back as a lexer marker (e.g. `<$PC>`)
+		$query = str_replace('<$', '<$LIT>', strval($query));
+		
 		// Tokenize escaped quotes
 		$query = str_replace('\\"', '<$ESQ>', $query);
 		
@@ -4473,7 +4479,7 @@ class CerbQuickSearchLexer {
 						$idx = intval(substr($match,4));
 						$token_type = 'T_QUOTED_TEXT';
 						// Translate escaped quote tokens
-						$token_value = str_replace('<$ESQ>', '"', $quotes[$idx]);
+						$token_value = str_replace(['<$ESQ>', '<$LIT>'], ['"', '<$'], $quotes[$idx]);
 						
 					} else {
 						switch($match) {
@@ -4512,6 +4518,9 @@ class CerbQuickSearchLexer {
 							case '<$NOT>':
 								$token_type = 'T_NOT';
 								$token_value = null;
+								break;
+							default:
+								$token_value = str_replace('<$LIT>', '<$', $token_value);
 								break;
 						}
 					}
@@ -4838,6 +4847,14 @@ class CerbQuickSearchLexer {
 		return true;
 	}
 	
+	/**
+	 * Escape a value for inside double quotes, so it can't end the quotes early when parsed again.
+	 * A trailing backslash would escape the closing quote and can't be written, so it's dropped.
+	 */
+	private static function _escapeQuotedValue(string $value) : string {
+		return str_replace('"', '\\"', rtrim($value, '\\'));
+	}
+	
 	static function getTokensAsQuery($tokens) {
 		$string = null;
 		$group_stack = [];
@@ -4881,7 +4898,7 @@ class CerbQuickSearchLexer {
 							return $value;
 							
 						} else { // Quote strings
-							return '"' . $value . '"';
+							return '"' . self::_escapeQuotedValue(strval($value)) . '"';
 						}
 					}, $token->value);
 					
@@ -4890,7 +4907,7 @@ class CerbQuickSearchLexer {
 					
 				case 'T_QUOTED_TEXT':
 					// Escape any quotes
-					$string .= '"' . str_replace('"', '\\"', $token->value);
+					$string .= '"' . self::_escapeQuotedValue(strval($token->value));
 					break;
 					
 				case 'T_TEXT':
