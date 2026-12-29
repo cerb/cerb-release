@@ -73,6 +73,9 @@ class ValidationError extends Exception
     const NOT_SUPPORTED = 46;
     const KEY_ALGORITHM_ERROR = 47;
     const MISSING_ENCRYPTED_ELEMENT = 48;
+    const MISSING_DESTINATION = 49;
+    const DECRYPTION_FAILED = 50;
+    const ENCRYPTION_ALGORITHM_NOT_ALLOWED = 51;
 
 
     /**
@@ -90,8 +93,12 @@ class ValidationError extends Exception
         if (!isset($args)) {
             $args = array();
         }
-        $params = array_merge(array($msg), $args);
-        $message = call_user_func_array('sprintf', $params);
+        if (!empty($args)) {
+            $params = array_merge(array($msg), $args);
+            $message = call_user_func_array('sprintf', $params);
+        } else {
+            $message = $msg;
+        }
 
         parent::__construct($message, $code);
     }

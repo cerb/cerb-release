@@ -1,22 +1,23 @@
-# SAML PHP Toolkit Compatible with PHP 5.X & 7.X
+# SAML PHP Toolkit Compatible with PHP 8.X
 
-[![php-saml 3.x-dev package](https://github.com/SAML-Toolkits/php-saml/actions/workflows/php-package.yml/badge.svg?branch=3.x-dev)](https://github.com/SAML-Toolkits/php-saml/actions/workflows/php-package.yml) [![Coverage Status](https://coveralls.io/repos/github/SAML-Toolkits/php-saml/badge.svg?branch=3.x-dev)](https://coveralls.io/github/SAML-Toolkits/php-saml?branch=3.x-dev) ![Packagist Dependency Version (specify version)](https://img.shields.io/packagist/dependency-v/onelogin/php-saml/php?version=v3.1.0) [![License](https://poser.pugx.org/onelogin/php-saml/license.png)](https://packagist.org/packages/onelogin/php-saml) ![Packagist Downloads](https://img.shields.io/packagist/dm/onelogin/php-saml) ![Packagist Downloads](https://img.shields.io/packagist/dt/onelogin/php-saml?label=Total%20downloads)
+[![php-saml 4.x-dev package](https://github.com/SAML-Toolkits/php-saml/actions/workflows/php-package.yml/badge.svg?branch=4.x-dev)](https://github.com/SAML-Toolkits/php-saml/actions/workflows/php-package.yml) [![Coverage Status](https://coveralls.io/repos/github/SAML-Toolkits/php-saml/badge.svg?branch=4)](https://coveralls.io/github/SAML-Toolkits/php-saml?branch=4) ![Packagist Dependency Version (specify version)](https://img.shields.io/packagist/dependency-v/onelogin/php-saml/php?version=4.0.0) [![License](https://poser.pugx.org/onelogin/php-saml/license.png)](https://packagist.org/packages/onelogin/php-saml) ![Packagist Downloads](https://img.shields.io/packagist/dm/onelogin/php-saml) ![Packagist Downloads](https://img.shields.io/packagist/dt/onelogin/php-saml?label=Total%20downloads)
 
-Add SAML support to your PHP 5.X or 7.X software using this library.
+Add SAML support to your PHP software using this library.
 
 
 Warning
 -------
 
-Version 3.4.0 introduces the 'rejectUnsolicitedResponsesWithInResponseTo' setting parameter, by default disabled, that will allow invalidate unsolicited SAMLResponse. This version as well will reject SAMLResponse if requestId was provided to the validator but the SAMLResponse does not contain a InResponseTo attribute. And an additional setting parameter 'destinationStrictlyMatches', by default disabled, that will force that the Destination URL should strictly match to the address that process the SAMLResponse.
+Version 4.5.0 includes several security improvements.
+Update to this version if you keep using the 4.x branch.
 
-Version 3.3.1 updates xmlseclibs to 3.0.4 (CVE-2019-3465), but php-saml was not directly affected since it implements additional checks that prevent to exploit that vulnerability.
+Version 4.4.0 updates xmlseclibs to 4.0.1 due several vulnerabilities discovered. xmlseclibs 4.X uses phpseclib.
 
-Version 3.3.0 sets strict mode active by default
+Version 4.3.2 updates xmlseclibs to 3.1.5 due [CVE-2026-32313](https://github.com/robrichards/xmlseclibs/security/advisories/GHSA-4v26-v6cg-g6f9)
 
-Update php-saml to 3.1.0, this version includes a security patch related to XEE attacks.
+Version 4.3.1 updates xmlseclibs to 3.1.4 due [CVE-2025-66475](https://github.com/advisories/GHSA-c4cc-x928-vjw9)
 
-This version is compatible with PHP 7.X and does not include xmlseclibs (you will need to install it via composer, dependency described in composer.json)
+This version is compatible with PHP 8.X and does not include xmlseclibs (you will need to install it via composer, dependency described in composer.json)
 
 Security Guidelines
 -------------------
@@ -72,7 +73,9 @@ Key features:
  * **Easy to use** - Programmer will be allowed to code high-level and
    low-level programming, 2 easy to use APIs are available.
  * **Tested** - Thoroughly tested.
- * **Popular** - customers use it. Many PHP SAML plugins uses it.
+ * **Popular** - Developers use it. Many PHP SAML plugins uses it.
+
+Integrate your PHP toolkit at OneLogin using this guide: [https://developers.onelogin.com/page/saml-toolkit-for-php](https://developers.onelogin.com/page/saml-toolkit-for-php)
 
 Installation
 ------------
@@ -90,7 +93,7 @@ Installation
 
 git clone git@github.com:SAML-Toolkits/php-saml.git
 
-Then pull the 3.X.X branch/tag
+Then pull the 4.X.X branch/tag
 
 #### Option 2. Download from github ####
 
@@ -98,7 +101,7 @@ The toolkit is hosted on github. You can download it from:
 
  * https://github.com/SAML-Toolkits/php-saml/releases
 
-Search for 3.X.X releases
+Search for 4.X.X releases
 
 Copy the core of the library inside the php application. (each application has its
 structure so take your time to locate the PHP SAML toolkit in the best place).
@@ -116,7 +119,7 @@ In order to import the saml toolkit to your current php project, execute
 composer require onelogin/php-saml
 ```
 
-Remember to select the 3.X.X branch
+Remember to select the 4.X.X branch
 
 After installation has completed you will find at the `vendor/` folder a new folder named `onelogin` and inside the `php-saml`. Make sure you are including the autoloader provided by composer. It can be found at `vendor/autoload.php`.
 
@@ -128,7 +131,9 @@ Your settings are at risk of being deleted when updating packages using `compose
 Compatibility
 -------------
 
-This 3.X.X supports PHP 7.X. but can be used with PHP >=5.4 as well  (5.6.24+ recommended for security reasons).
+This 4.X.X supports PHP >=8.0 .
+
+It is not compatible with PHP 7.X or older
 
 Namespaces
 ----------
@@ -147,6 +152,8 @@ In production, the `strict` parameter **MUST** be set as `"true"` and the
 `signatureAlgorithm` and `digestAlgorithm` under `security` must be set to
 something other than SHA1 (see https://shattered.io/ ). Otherwise your
 environment is not secure and will be exposed to attacks.
+
+In strict mode, the signature of a <samlp:Response> that contains an EncryptedAssertion is verified before decrypting it, and an EncryptedID of a <samlp:LogoutRequest> is decrypted after its signature is verified, so tampered ciphertexts are rejected without being processed.
 
 In production also we highly recommended to register on the settings the IdP certificate instead of using the fingerprint method. The fingerprint, is a hash, so at the end is open to a collision attack that can end on a signature validation bypass. Other SAML toolkits deprecated that mechanism, we maintain it for compatibility and also to be used on test environment.
 
@@ -175,7 +182,7 @@ In order to avoid them, the SP can keep a list of SAML Messages or Assertion IDs
 to be stored the amount of time of the SAML Message life time, so
 we don't need to store all processed message/assertion Ids, but the most recent ones.
 
-The OneLogin\Saml2\Auth class contains the [getLastRequestID](https://github.com/SAML-Toolkits/php-saml/blob/107757b29402ec5b2525c3e37d58e3ed8ac56f6e/src/Saml2/Auth.php#L657), [getLastMessageId](https://github.com/SAML-Toolkits/php-saml/blob/107757b29402ec5b2525c3e37d58e3ed8ac56f6e/src/Saml2/Auth.php#L793) and [getLastAssertionId](https://github.com/SAML-Toolkits/php-saml/blob/107757b29402ec5b2525c3e37d58e3ed8ac56f6e/src/Saml2/Auth.php#L801) methods to retrieve the IDs
+The OneLogin\Saml2\Auth class contains the [getLastRequestID](https://github.com/SAML-Toolkits/php-saml/blob/b8214b74dd72960fa6aa88ab454667c64cea935c/src/Saml2/Auth.php#L657), [getLastMessageId](https://github.com/SAML-Toolkits/php-saml/blob/b8214b74dd72960fa6aa88ab454667c64cea935c/src/Saml2/Auth.php#L762) and [getLastAssertionId](https://github.com/SAML-Toolkits/php-saml/blob/b8214b74dd72960fa6aa88ab454667c64cea935c/src/Saml2/Auth.php#L770) methods to retrieve the IDs
 
 Checking that the ID of the current Message/Assertion does not exists in the list of the ones already processed will prevent reply
 attacks.
@@ -371,7 +378,7 @@ $settings = array(
             // will be sent.
             'url' => '',
             // SAML protocol binding to be used when returning the <Response>
-            // message. SAML Toolkit supports the HTTP-Redirect binding
+            // message. OneLogin Toolkit supports the HTTP-Redirect binding
             // only for this endpoint.
             'binding' => 'urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect',
         ),
@@ -383,7 +390,7 @@ $settings = array(
             // if not set, url for the SLO Request will be used
             'responseUrl' => '',
             // SAML protocol binding to be used when returning the <Response>
-            // message. SAML Toolkit supports the HTTP-Redirect binding
+            // message. OneLogin Toolkit supports the HTTP-Redirect binding
             // only for this endpoint.
             'binding' => 'urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect',
         ),
@@ -505,12 +512,19 @@ $advancedSettings = array(
         // (In order to validate the xml, 'strict' and 'wantXMLValidation' must be true).
         'wantXMLValidation' => true,
 
-        // If true, SAMLResponses with an empty value at its Destination
+        // The 3 settings that follow apply to every message received:
+        // SAMLResponse, LogoutRequest and LogoutResponse.
+
+        // If true, messages without a Destination attribute
+        // will be rejected.
+        'requireDestination' => false,
+
+        // If true, messages with an empty value at its Destination
         // attribute will not be rejected for this fact.
         'relaxDestinationValidation' => false,
 
         // If true, Destination URL should strictly match to the address to
-        // which the response has been sent.
+        // which the message has been sent.
         // Notice that if 'relaxDestinationValidation' is true an empty Destination
         // will be accepted.
         'destinationStrictlyMatches' => false,
@@ -550,6 +564,17 @@ $advancedSettings = array(
         // 'http://www.w3.org/2009/xmlenc11#aes256-gcm';
         // Notice that aes-cbc are not consider secure anymore so should not be used
         'encryption_algorithm' => 'http://www.w3.org/2009/xmlenc11#aes128-gcm',
+
+        // Allow RSA-1.5 key transport when decrypting encrypted assertions/NameIDs from
+        // legacy IdPs. xmlseclibs 4 denies RSA-1.5 by default (Bleichenbacher risk).
+        // Enable only for IdPs that still use RSA-1.5; prefer RSA-OAEP where possible.
+        'allowRSA15KeyTransport' => false,
+
+        // Allow CBC data encryption (aes*-cbc, tripledes-cbc) when decrypting encrypted
+        // assertions/NameIDs. CBC is not authenticated and is exposed to padding oracle
+        // attacks. Set it to false to only accept AES-GCM if your IdP supports it
+        // (xmlseclibs 4 still accepts CBC by default).
+        'allowCBCEncryption' => true,
 
         // ADFS URL-Encodes SAML data as lowercase, and the toolkit by default uses
         // uppercase. Turn it True for ADFS compatibility on signature verification
@@ -642,9 +667,10 @@ require_once(TOOLKIT_PATH . '_toolkit_loader.php');
 After that line we will be able to use the classes (and their methods) of the
 toolkit (because the external and the Saml2 libraries files are loaded).
 
-That toolkit depends on [xmlseclibs](https://github.com/robrichards/xmlseclibs) 3.X.X branch,
-you will need to get its code and place on your project and reuse the _toolkit_loader.php
-file to include xmlseclibs as well.
+That toolkit depends on [xmlseclibs](https://github.com/robrichards/xmlseclibs) 4.X.X branch,
+which depends on [phpseclib](https://github.com/phpseclib/phpseclib) 3.X.X. Installing
+via composer is recommended; otherwise you will need to get their code, place it on your
+project and register an autoloader for both libraries before including _toolkit_loader.php.
 
 
 #### Initiate SSO ####
@@ -1137,7 +1163,7 @@ if (isset($_GET['sso'])) {    // SSO action.  Will send an AuthNRequest to the I
     if (empty($errors)) {
         echo '<p>Successfully logged out</p>';
     } else {
-        echo '<p>' . implode(', ', $errors) . '</p>';
+        echo '<p>' . htmlentities(implode(', ', $errors)) . '</p>';
     }
 }
 
@@ -1170,7 +1196,7 @@ if (isset($_SESSION['samlUserdata'])) {   // If there is user data we print it.
 php-saml toolkit uses a bunch of methods in OneLogin\Saml2\Utils that try to guess the URL where the SAML messages are processed.
 
 * `getSelfHost` Returns the current host.
-* `getSelfPort` Return the port number used for the request
+* `getSelfPort` Return the port number used for the request, as an integer (`null` if it is not known or it is not a valid port number). `setSelfPort` accepts an integer or a string with an integer.
 * `isHTTPS` Checks if the protocol is https or http.
 * `getSelfURLhost` Returns the protocol + the current host + the port (if different than common ports).
 * `getSelfURL` Returns the URL of the current host + current view + query.
@@ -1193,6 +1219,71 @@ Is possible that asserting request URL and Destination attribute of SAML respons
 You should be able to workaround this by configuring your server so that it is aware of the proxy and returns the original url when requested.
 
 Or by using the method described on the previous section.
+
+
+### Working behind a reverse proxy that strips a path prefix (X-Forwarded-Prefix) ###
+
+Some reverse-proxy strip a path prefix before forwarding the request to the application backend. A typical deployment is:
+
+| Layer        | URL the layer sees                                                |
+| ------------ | ------------------------------------------------------------------|
+| User browser | `https://domain.com/portal/connect/azure/check`                   |
+| IdP signs    | `https://domain.com/portal/connect/azure/check` as `@Destination` |
+| Proxy        | strips `/portal`                                                  |
+| Application  | sees `REQUEST_URI = /connect/azure/check`, no `HTTPS`, plus       |
+|              |  `X-Forwarded-Proto`: `https` and `X-Forwarded-Prefix`: `/portal` |
+
+In this scenario two pieces of the original URL are missing from the
+application server's `$_SERVER`: the HTTPs scheme and the path prefix.
+`setProxyVars(true)` covers the scheme (and the port) via
+`X-Forwarded-Proto` / `X-Forwarded-Port`, but the toolkit does **not**
+read `X-Forwarded-Prefix`. As a result `Utils::getSelfRoutedURLNoQuery()`
+returns `https://domain.com/connect/azure/check` (after `setProxyVars(true)`),
+which does not match the IdP-signed `@Destination`
+`https://domain.com/portal/connect/azure/check`, and validation fails
+with `The response was received at X instead of Y`.
+
+No code changes to the toolkit are required to make this work.
+Two equivalent approaches using only the public `Utils` API:
+
+**Option A**
+
+```php
+use OneLogin\Saml2\Utils;
+
+Utils::setProxyVars(true);
+Utils::setBaseURL('https://domain.com/portal/');  // scheme + host + prefix
+$auth->processResponse();
+```
+
+`setBaseURL` parses its argument into protocol, host, port and
+`baseURLPath`, then `getSelfRoutedURLNoQuery()` prepends the
+`baseURLPath` to the proxy-stripped `REQUEST_URI`, producing the
+original full URL the IdP signed.
+
+> **Important:** pass `setBaseURL` the URL *up to and including the
+> stripped prefix*, with a trailing slash — e.g.
+> `'https://domain.com/portal/'`. Do **not** pass the full ACS URL
+> (e.g. `'https://domain.com/portal/connect/azure/check'`); doing so
+> causes `buildWithBaseURLPath` to append `REQUEST_URI` to a
+> `baseURLPath` that already contains it, producing a doubled path
+> like `/portal/connect/azure/check/connect/azure/check`.
+
+**Option B**
+
+Use this form if the application already reads `X-Forwarded-*` headers
+through a framework abstraction and wants to feed each component to the
+toolkit explicitly:
+
+```php
+use OneLogin\Saml2\Utils;
+
+Utils::setSelfProtocol('https');
+Utils::setSelfHost('domain.com');
+Utils::setSelfPort(443);
+Utils::setBaseURLPath('/portal');
+$auth->processResponse();
+```
 
 
 ### SP Key rollover ###
@@ -1261,6 +1352,9 @@ Main class of SAML PHP Toolkit
  * `getLastRequestID` - Gets the ID of the last AuthNRequest or LogoutRequest generated by the Service Provider.
  * `getLastRequestXML` - Returns the most recently-constructed/processed XML SAML request (AuthNRequest, LogoutRequest)
  * `getLastResponseXML` - Returns the most recently-constructed/processed XML SAML response (SAMLResponse, LogoutResponse). If the SAMLResponse had an encrypted assertion, decrypts it.
+* `buildAuthnRequest` - Creates an AuthnRequest
+* `buildLogoutRequest` - Creates an LogoutRequest
+* `buildLogoutResponse` - Constructs a Logout Response object (Initialize params from settings and if provided load the Logout Response).
 
 
 ##### OneLogin\Saml2\AuthnRequest - `AuthnRequest.php` #####
@@ -1417,6 +1511,7 @@ Auxiliary class that contains several methods
 Auxiliary class that contains several methods to retrieve and process IdP metadata
 
  * `parseRemoteXML` - Get IdP Metadata Info from URL.
+ * `getLastFetchedXMLFromUrl` - Returns the XML retrieved by the last call to `parseRemoteXML`.
  * `parseFileXML` - Get IdP Metadata Info from File.
  * `parseXML` - Get IdP Metadata Info from XML.
  * `injectIntoSettings` - Inject metadata info into php-saml settings array.
@@ -1424,6 +1519,23 @@ Auxiliary class that contains several methods to retrieve and process IdP metada
 The class does not validate in any way the URL that is introduced on methods like parseRemoteXML in order to retrieve the remove XML. Usually is the same administrator that handles the Service Provider the ones that set the URL that should belong to a trusted third-party IdP.
 But there are other scenarios, like a SAAS app where the administrator of the app delegates on other administrators. In such case, extra protection should be taken in order to validate such URL inputs and avoid attacks like SSRF.
 
+`parseRemoteXML` retrieves the metadata with curl: only http and https URLs, up to 5 redirections, 10 seconds to connect and 120 seconds for the whole request. Its last parameter, `$curlOptions`, is an array of extra curl options that are applied after those, so they override them:
+
+```php
+$idpInfo = IdPMetadataParser::parseRemoteXML(
+    'https://idp.example.com/metadata',
+    validatePeer: true,
+    curlOptions: array(
+        CURLOPT_CONNECTTIMEOUT => 5,
+        CURLOPT_TIMEOUT => 120,
+        CURLOPT_PROXY => 'http://proxy.example.com:3128',
+    )
+);
+```
+
+An Exception is raised if one of the options is not valid. Take into account that these options can also remove the protections that the method sets (for example the allowed protocols at `CURLOPT_PROTOCOLS`), so never build them from untrusted input.
+
+After calling `parseRemoteXML`, `IdPMetadataParser::getLastFetchedXMLFromUrl()` returns the XML that was retrieved from the URL, for example to show it or to store it. It returns null if the request failed.
 
 For more info, look at the source code; each method is documented and details
 about what it does and how to use it are provided. Make sure to also check the doc folder where
