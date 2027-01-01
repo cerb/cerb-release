@@ -1242,6 +1242,28 @@ class Model_Message extends DevblocksRecordModel {
 		$this->_headers_raw = $headers_raw;
 	}
 
+	/**
+	 * (Security) Whether a contact sees this message in the Support Center.
+	 * @see CerberusMail::isMessageVisibleToContact()
+	 *
+	 * @param Model_Address[] $contact_addresses
+	 */
+	function isVisibleToContactAddresses(array $contact_addresses) : bool {
+		if($this->is_not_sent)
+			return false;
+		
+		$contact_addresses = array_filter($contact_addresses, fn($address) => $address instanceof Model_Address);
+		
+		return CerberusMail::isMessageVisibleToContact(
+			boolval($this->is_outgoing),
+			boolval($this->is_not_sent),
+			intval($this->address_id),
+			$this->is_outgoing ? $this->getHeaders() : [],
+			array_map(fn($address) => intval($address->id), $contact_addresses),
+			array_map(fn($address) => strval($address->email), $contact_addresses)
+		);
+	}
+	
 	function getHeaders($raw = false) {
 		if(is_null($this->_headers_raw))
 			$this->_headers_raw = DAO_MessageHeaders::getRaw($this->id);
@@ -3135,13 +3157,16 @@ class Context_Message extends Extension_DevblocksContext implements IDevblocksCo
 			
 			case 'content':
 				// [TODO] Allow an array with storage meta here?  It removes an extra (n) SELECT in dictionaries for content
-				$values['content'] = Storage_MessageContent::get($context_id);
+				// (Security) Only by ID, never from a model or values in the dictionary
+				$values['content'] = Storage_MessageContent::get(intval($context_id));
 				break;
 				
 			case 'content_html':
+				// (Security) Use the stored message's HTML part, not a value in the dictionary
 				if(
-					!($dictionary['html_attachment_id'] ?? 0)
-					|| !($html_part = DAO_Attachment::get($dictionary['html_attachment_id']))
+					!($message = DAO_Message::get(intval($context_id)))
+					|| !$message->html_attachment_id
+					|| !($html_part = DAO_Attachment::get($message->html_attachment_id))
 					)
 					break;
 				
