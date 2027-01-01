@@ -39,8 +39,8 @@
  * - Jeff Standen and Dan Hildebrandt
  *	 Founders at Webgroup Media LLC; Developers of Cerb
  */
-const APP_BUILD = 2026122902;
-const APP_VERSION = '12.0.12';
+const APP_BUILD = 2026123102;
+const APP_VERSION = '12.0.13';
 
 define("APP_MAIL_PATH", APP_STORAGE_PATH . '/mail/');
 
@@ -810,16 +810,16 @@ class CerberusApplication extends DevblocksApplication {
 						$literal = false;
 						break;
 					case 'L':
-						$append .= substr($letters,mt_rand(0,strlen($letters)-1),1);
+						$append .= substr($letters,random_int(0,strlen($letters)-1),1);
 						break;
 					case 'N':
-						$append .= substr($numbers,mt_rand(0,strlen($numbers)-1),1);
+						$append .= substr($numbers,random_int(0,strlen($numbers)-1),1);
 						break;
 					case 'C': // L or N
-						if(mt_rand(0,100) >= 50) { // L
-							$append .= substr($letters,mt_rand(0,strlen($letters)-1),1);
+						if(random_int(0,100) >= 50) { // L
+							$append .= substr($letters,random_int(0,strlen($letters)-1),1);
 						} else { // N
-							$append .= substr($numbers,mt_rand(0,strlen($numbers)-1),1);
+							$append .= substr($numbers,random_int(0,strlen($numbers)-1),1);
 						}
 						break;
 					case 'Y':

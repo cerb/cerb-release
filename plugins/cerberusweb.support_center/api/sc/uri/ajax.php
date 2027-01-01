@@ -70,7 +70,9 @@ class UmScAjaxController extends Extension_UmScController {
 		
 		if(null != ($view = UmScAbstractViewLoader::getView('', $view_id))) {
 			$fields = $view->getColumnsAvailable();
-			if(isset($fields[$sort_by])) {
+			
+			// (Security) Only sort by a column the list shows, since the order reveals a hidden field's values
+			if(isset($fields[$sort_by]) && in_array($sort_by, is_array($view->view_columns) ? $view->view_columns : [], true)) {
 				if(0==strcasecmp($view->renderSortBy,$sort_by)) { // clicked same col?
 					$view->renderSortAsc = !(bool)$view->renderSortAsc; // flip order
 				} else {
@@ -140,6 +142,12 @@ class UmScAjaxController extends Extension_UmScController {
 				DevblocksPlatform::dieWithHttpError(null, 403);
 			
 			$pass = DAO_Ticket::authorizeByParticipantsAndMessages(array_keys($contact_emails), $links[CerberusContexts::CONTEXT_MESSAGE]);
+			
+			// (Security) Only files on a message the contact sees in their history
+			if($pass) {
+				$messages = DAO_Message::getIds(array_map('intval', $links[CerberusContexts::CONTEXT_MESSAGE]));
+				$pass = !empty(array_filter($messages, fn($message) => $message->isVisibleToContactAddresses($contact_emails)));
+			}
 		}
 		
 		if(!$pass)

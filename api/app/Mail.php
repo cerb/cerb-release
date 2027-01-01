@@ -73,6 +73,35 @@ class CerberusMail {
 		}
 	}
 	
+	/**
+	 * (Security) Whether a contact sees a message in the Support Center: their own messages, and replies
+	 * sent to them. Not other senders' mail that threaded onto the ticket, a worker's forward to someone
+	 * else (or that person's answer), or a reply that was never sent.
+	 */
+	static function isMessageVisibleToContact(bool $is_outgoing, bool $is_not_sent, int $sender_address_id, array $headers, array $contact_address_ids, array $contact_emails) : bool {
+		if($is_not_sent)
+			return false;
+		
+		if(!$is_outgoing)
+			return in_array($sender_address_id, array_map('intval', $contact_address_ids), true);
+		
+		$contact_emails = array_map(fn($email) => DevblocksPlatform::strLower(strval($email)), $contact_emails);
+		
+		foreach(['to', 'cc'] as $header) {
+			$values = $headers[$header] ?? '';
+			
+			if(is_array($values))
+				$values = implode(', ', $values);
+			
+			foreach((self::parseRfcAddresses(strval($values)) ?: []) as $recipient) {
+				if(in_array(DevblocksPlatform::strLower(strval($recipient['email'] ?? '')), $contact_emails, true))
+					return true;
+			}
+		}
+		
+		return false;
+	}
+	
 	static function parseRfcAddress($string) {
 		$addresses = self::parseRfcAddresses($string);
 		
@@ -365,7 +394,7 @@ class CerberusMail {
 			DAO_Message::IS_BROADCAST => $email_model->getProperty('is_broadcast') ? 1 : 0,
 			DAO_Message::IS_NOT_SENT => !$email_model->isDeliverable() ? 1 : 0,
 			DAO_Message::HASH_HEADER_MESSAGE_ID => sha1('<' . $email_model->getProperty('outgoing_message_id') . '>'),
-			DAO_Message::WAS_ENCRYPTED => ($email_model->getProperty('gpg_encrypt')) ? 1 : 0,
+			DAO_Message::WAS_ENCRYPTED => ($email_model->getProperty('gpg_encrypt') || self::_carriesEncryptedContent($email_model)) ? 1 : 0,
 		];
 		
 		if($email_model->isBodyFormatted()) {
@@ -646,7 +675,7 @@ class CerberusMail {
 			DAO_Message::WORKER_ID => $worker->id ?? 0,
 			DAO_Message::IS_BROADCAST => $email_model->getProperty('is_broadcast') ? 1 : 0,
 			DAO_Message::IS_NOT_SENT => $email_model->getProperty('dont_send') ? 1 : 0,
-			DAO_Message::WAS_ENCRYPTED => $email_model->getProperty('gpg_encrypt') ? 1 : 0,
+			DAO_Message::WAS_ENCRYPTED => ($email_model->getProperty('gpg_encrypt') || self::_carriesEncryptedContent($email_model, ($message instanceof Model_Message) ? $message : null)) ? 1 : 0,
 		];
 		
 		// Response time
@@ -1051,6 +1080,34 @@ class CerberusMail {
 		}
 		
 		$message_properties['content'] = implode("\n", $lines_out);
+	}
+	
+	/**
+	 * (Security) Whether an outgoing message carries content from a message that arrived encrypted: a forward
+	 * of it (which quotes its decrypted text), or any of its forwarded files. It's then marked as encrypted too,
+	 * so it's kept out of the same places (e.g. the Support Center).
+	 */
+	private static function _carriesEncryptedContent($email_model, ?Model_Message $message=null) : bool {
+		if(
+			$message
+			&& $email_model->getProperty('is_forward')
+			&& $message->was_encrypted
+			&& !$message->is_outgoing
+		)
+			return true;
+		
+		$forward_files = DevblocksPlatform::sanitizeArray($email_model->getProperty('forward_files', []) ?: [], 'int');
+		
+		if(!$forward_files)
+			return false;
+		
+		$db = DevblocksPlatform::services()->database();
+		
+		return (bool) $db->GetOneMaster(sprintf("SELECT 1 FROM attachment_link al INNER JOIN message m ON (m.id = al.context_id) ".
+			"WHERE al.context = %s AND al.attachment_id IN (%s) AND m.was_encrypted = 1 LIMIT 1",
+			$db->qstr(CerberusContexts::CONTEXT_MESSAGE),
+			implode(',', $forward_files)
+		));
 	}
 	
 	/**
